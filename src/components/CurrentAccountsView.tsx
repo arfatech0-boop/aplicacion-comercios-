@@ -23,19 +23,26 @@ import {
   Printer,
   Package
 } from 'lucide-react';
-import { AppState, Customer, CustomerTransaction, Sale, InvoiceType, PaymentMethod, TaxCondition, Cheque } from '../types';
+import { AppState, Customer, CustomerTransaction, Sale, InvoiceType, PaymentMethod, TaxCondition, Cheque, SystemUser } from '../types';
 import { DataService } from '../services/dataService';
 import { exportCustomersExcel } from '../utils/excelExporter';
 import { generateCustomerAccountStatementPDF, generateSaleInvoicePDF } from '../utils/pdfGenerator';
+import { normalizeArgentinaWhatsApp } from '../utils/formatters';
 
 interface CurrentAccountsViewProps {
   appState: AppState;
+  currentUser?: SystemUser | null;
   setActiveTab?: (tab: any) => void;
 }
 
-export const CurrentAccountsView: React.FC<CurrentAccountsViewProps> = ({ appState, setActiveTab }) => {
+export const CurrentAccountsView: React.FC<CurrentAccountsViewProps> = ({ appState, currentUser, setActiveTab }) => {
+  const canManage = currentUser?.role === 'admin' || currentUser?.role === 'manager';
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
+  const selectedCustomer = selectedCustomerId
+    ? appState.customers.find(c => c.id === selectedCustomerId) || null
+    : null;
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Modals
   const [isCustomerModalOpen, setIsCustomerModalOpen] = useState(false);
@@ -67,7 +74,7 @@ export const CurrentAccountsView: React.FC<CurrentAccountsViewProps> = ({ appSta
 
   const handleEmitInvoice = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!billingCustomer || !billingAmount || Number(billingAmount) <= 0) return;
+    if (isSubmitting || !billingCustomer || !billingAmount || Number(billingAmount) <= 0) return;
 
     if (billingInvoiceType === 'FACTURA_A') {
       if (!billingCustomer.dniCuit || billingCustomer.dniCuit.trim().length < 8) {
@@ -77,53 +84,28 @@ export const CurrentAccountsView: React.FC<CurrentAccountsViewProps> = ({ appSta
     }
 
     const amt = Number(billingAmount);
-    const nextInvoiceNum = `FC-${appState.storeInfo.invoicePrefix}-${(appState.sales.length + 1052).toString().padStart(8, '0')}`;
-    const generatedCae = `743${Math.floor(10000000000 + Math.random() * 90000000000)}`;
-    const caeDueDate = new Date(Date.now() + 10 * 86400000).toLocaleDateString('es-AR');
 
-    const taxCond: TaxCondition = billingInvoiceType === 'FACTURA_A' ? 'Responsable Inscripto' : 'Consumidor Final / General';
+    setIsSubmitting(true);
+    try {
+      const savedSale = await DataService.invoiceCustomerService(billingCustomer.id, {
+        amount: amt,
+        concept: billingConcept || 'Servicio de Facturación Cta Cte',
+        invoiceType: billingInvoiceType,
+        paymentMethod: billingPaymentMethod
+      });
 
-    const newSale: Sale = {
-      id: `sale-${Date.now()}`,
-      invoiceNumber: nextInvoiceNum,
-      invoiceType: billingInvoiceType,
-      cae: generatedCae,
-      caeDueDate,
-      customerCuitDni: billingCustomer.dniCuit || '20-00000000-0',
-      customerTaxCondition: taxCond,
-      date: new Date().toISOString(),
-      customerId: billingCustomer.id,
-      customerName: billingCustomer.name,
-      items: [
-        {
-          productId: `billing-${Date.now()}`,
-          code: 'SERV-01',
-          productName: billingConcept || 'Servicio de Facturación Cta Cte',
-          quantity: 1,
-          unitPrice: amt,
-          costPrice: 0,
-          subtotal: amt
-        }
-      ],
-      subtotal: amt,
-      discount: 0,
-      surcharge: 0,
-      totalAmount: amt,
-      paymentMethod: billingPaymentMethod,
-      notes: `Facturado desde Cuentas Corrientes (${billingConcept})`,
-      status: 'completed'
-    };
+      generateSaleInvoicePDF(savedSale, appState.storeInfo);
 
-    await DataService.processSale(newSale);
+      setIsBillingModalOpen(false);
+      setBillingCustomer(null);
+      setBillingAmount('');
 
-    // Emit and download official PDF
-    generateSaleInvoicePDF(newSale, appState.storeInfo);
-
-    setIsBillingModalOpen(false);
-    setBillingCustomer(null);
-    setBillingAmount('');
-
-    alert(`¡Factura ${newSale.invoiceNumber} emitida e impresa con éxito!`);
+      alert(`¡Comprobante ${savedSale.invoiceNumber} emitido y guardado con éxito!`);
+    } catch (err: any) {
+      alert(err?.message || 'Error al emitir el comprobante en el servidor.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const filteredCustomers = appState.customers.filter(c => {
@@ -139,16 +121,12 @@ export const CurrentAccountsView: React.FC<CurrentAccountsViewProps> = ({ appSta
 
   const handleSaveCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingCustomer?.name) return;
-
-    const existingCustomer = editingCustomer.id
-      ? appState.customers.find(c => c.id === editingCustomer.id)
-      : null;
+    if (isSubmitting || !editingCustomer?.name) return;
 
     const newBalance = Number(editingCustomer.currentBalance) || 0;
 
     const custToSave: Customer = {
-      id: editingCustomer.id || `cust-${Date.now()}`,
+      id: editingCustomer.id || '',
       name: editingCustomer.name,
       dniCuit: editingCustomer.dniCuit || '',
       phone: editingCustomer.phone || '',
@@ -160,24 +138,17 @@ export const CurrentAccountsView: React.FC<CurrentAccountsViewProps> = ({ appSta
       updatedAt: new Date().toISOString()
     };
 
-    // If balance was modified manually on an existing customer, log an audit transaction
-    if (existingCustomer && existingCustomer.currentBalance !== newBalance) {
-      const diff = newBalance - existingCustomer.currentBalance;
-      const auditTx: CustomerTransaction = {
-        id: `tx-adj-${Date.now()}`,
-        customerId: custToSave.id,
-        type: 'adjustment',
-        amount: Math.abs(diff),
-        balanceAfter: newBalance,
-        date: new Date().toISOString(),
-        description: `Ajuste Manual de Saldo (${diff > 0 ? 'Aumento Deuda +' : 'Reducción Deuda -'}$${Math.abs(diff).toLocaleString('es-AR')})${custToSave.notes ? ' - ' + custToSave.notes : ''}`
-      };
-      appState.customerTransactions.unshift(auditTx);
+    setIsSubmitting(true);
+    try {
+      // Backend automatically logs an audit transaction when currentBalance changes
+      await DataService.saveCustomer(custToSave);
+      setIsCustomerModalOpen(false);
+      setEditingCustomer(null);
+    } catch (err: any) {
+      alert(err?.message || 'Error al guardar el cliente en el servidor.');
+    } finally {
+      setIsSubmitting(false);
     }
-
-    await DataService.saveCustomer(custToSave);
-    setIsCustomerModalOpen(false);
-    setEditingCustomer(null);
   };
 
   const handleSendWhatsApp = (customer: Customer) => {
@@ -185,120 +156,102 @@ export const CurrentAccountsView: React.FC<CurrentAccountsViewProps> = ({ appSta
       alert('El cliente no posee un número de teléfono registrado.');
       return;
     }
-    const cleanPhone = customer.phone.replace(/[^0-9]/g, '');
+    const cleanPhone = normalizeArgentinaWhatsApp(customer.phone);
+    if (!cleanPhone) {
+      alert('El teléfono del cliente no tiene dígitos válidos.');
+      return;
+    }
     const storeName = appState.storeInfo.name;
     const debtStr = customer.currentBalance.toLocaleString('es-AR');
     const availableCredit = Math.max(0, customer.creditLimit - customer.currentBalance).toLocaleString('es-AR');
     const message = encodeURIComponent(
       `Hola *${customer.name}*, le saludamos de *${storeName}*.\n\nLe recordamos que posee un saldo pendiente en cuenta corriente de *$${debtStr}*.\nLímite de crédito disponible: *$${availableCredit}*.\n\nCualquier duda o consulta estamos a su disposición. ¡Muchas gracias!`
     );
-    window.open(`https://wa.me/${cleanPhone}?text=${message}`, '_blank');
+    window.open(`https://wa.me/${cleanPhone}?text=${message}`, '_blank', 'noopener,noreferrer');
   };
 
   const handleDeleteCustomer = async (customerId: string, customerName: string) => {
     if (window.confirm(`¿Está seguro de eliminar el cliente "${customerName}"?`)) {
-      await DataService.deleteCustomer(customerId);
-      if (selectedCustomer?.id === customerId) setSelectedCustomer(null);
-      if (editingCustomer?.id === customerId) {
-        setIsCustomerModalOpen(false);
-        setEditingCustomer(null);
+      try {
+        await DataService.deleteCustomer(customerId);
+        if (selectedCustomerId === customerId) setSelectedCustomerId(null);
+        if (editingCustomer?.id === customerId) {
+          setIsCustomerModalOpen(false);
+          setEditingCustomer(null);
+        }
+      } catch (err: any) {
+        alert(err?.message || 'No se pudo eliminar el cliente.');
       }
     }
   };
 
   const handleRegisterPayment = async (e: React.FormEvent, shouldEmitPDF: boolean = false) => {
     if (e) e.preventDefault();
-    if (!payingCustomer || !paymentAmount || Number(paymentAmount) <= 0) return;
+    if (isSubmitting || !payingCustomer || !paymentAmount || Number(paymentAmount) <= 0) return;
 
     const amt = Number(paymentAmount);
     let effectiveNotes = paymentNotes;
 
-    // Si el medio de pago es cheque, se guarda en la Cartera de Cheques
     if (paymentMethod === 'cheque') {
       if (!chequeNumber || !chequeBank) {
         alert('Debe ingresar al menos el Número de Cheque y el Banco Emisor.');
         return;
       }
+    }
 
-      const newCheque: Cheque = {
-        id: `chq-${Date.now()}`,
-        number: chequeNumber,
-        bank: chequeBank,
-        issuerName: chequeIssuerName || payingCustomer.name,
-        issuerCuit: chequeIssuerCuit || payingCustomer.dniCuit,
+    setIsSubmitting(true);
+    try {
+      const chequeData =
+        paymentMethod === 'cheque'
+          ? {
+              number: chequeNumber.trim(),
+              bank: chequeBank.trim(),
+              issuerName: chequeIssuerName || payingCustomer.name,
+              issuerCuit: chequeIssuerCuit || payingCustomer.dniCuit,
+              issueDate: new Date().toISOString().slice(0, 10),
+              dueDate: chequeDueDate || new Date().toISOString().slice(0, 10),
+              notes: chequeNotes || `Recibido de ${payingCustomer.name}`
+            }
+          : undefined;
+
+      if (paymentMethod === 'cheque') {
+        effectiveNotes = `Cheque N° ${chequeNumber} (${chequeBank})${paymentNotes ? ' - ' + paymentNotes : ''}`;
+      }
+
+      const emitReceipt = shouldEmitPDF || paymentEmitInvoice;
+      // Single atomic server request: creates cheque in wallet + reduces customer balance together!
+      const { receiptSale } = await DataService.registerCustomerPayment({
         customerId: payingCustomer.id,
-        customerName: payingCustomer.name,
         amount: amt,
-        issueDate: new Date().toISOString().slice(0, 10),
-        dueDate: chequeDueDate || new Date().toISOString().slice(0, 10),
-        status: 'in_wallet',
-        notes: chequeNotes || `Recibido de ${payingCustomer.name}`
-      };
-
-      await DataService.saveCheque(newCheque);
-      effectiveNotes = `Cheque N° ${chequeNumber} (${chequeBank}) ${paymentNotes ? '- ' + paymentNotes : ''}`;
-    }
-
-    await DataService.registerCustomerPayment({
-      customerId: payingCustomer.id,
-      amount: amt,
-      paymentMethod,
-      notes: effectiveNotes
-    });
-
-    if (shouldEmitPDF || paymentEmitInvoice) {
-      const nextInvoiceNum = `FC-${appState.storeInfo.invoicePrefix}-${(appState.sales.length + 1052).toString().padStart(8, '0')}`;
-      const generatedCae = `743${Math.floor(10000000000 + Math.random() * 90000000000)}`;
-      const caeDueDate = new Date(Date.now() + 10 * 86400000).toLocaleDateString('es-AR');
-      const taxCond: TaxCondition = paymentInvoiceType === 'FACTURA_A' ? 'Responsable Inscripto' : 'Consumidor Final / General';
-
-      const invoiceSale: Sale = {
-        id: `sale-pay-${Date.now()}`,
-        invoiceNumber: nextInvoiceNum,
+        paymentMethod,
+        notes: effectiveNotes,
+        emitReceiptSale: emitReceipt,
         invoiceType: paymentInvoiceType,
-        cae: generatedCae,
-        caeDueDate,
-        customerCuitDni: payingCustomer.dniCuit || '20-00000000-0',
-        customerTaxCondition: taxCond,
-        date: new Date().toISOString(),
-        customerId: payingCustomer.id,
-        customerName: payingCustomer.name,
-        items: [
-          {
-            productId: `pay-item-${Date.now()}`,
-            code: 'REC-01',
-            productName: `Cobro / Entrega a Cuenta (${payingCustomer.name})`,
-            quantity: 1,
-            unitPrice: amt,
-            costPrice: 0,
-            subtotal: amt
-          }
-        ],
-        subtotal: amt,
-        discount: 0,
-        surcharge: 0,
-        totalAmount: amt,
-        paymentMethod: paymentMethod === 'cheque' ? 'cheque' : paymentMethod,
-        notes: `Recibo de Cobranza Cta Cte: ${effectiveNotes}`,
-        status: 'completed'
-      };
+        chequeData
+      });
 
-      generateSaleInvoicePDF(invoiceSale, appState.storeInfo);
+      if (emitReceipt && receiptSale) {
+        generateSaleInvoicePDF(receiptSale, appState.storeInfo);
+      }
+
+      setIsPaymentModalOpen(false);
+      setPayingCustomer(null);
+      setPaymentAmount('');
+      setPaymentNotes('');
+      setPaymentEmitInvoice(false);
+      setChequeNumber('');
+      setChequeBank('Banco Galicia');
+      setChequeIssuerName('');
+      setChequeIssuerCuit('');
+      setChequeDueDate('');
+      setChequeNotes('');
+
+      alert(`¡Entrega de dinero ${paymentMethod === 'cheque' ? 'y Cheque cargado en Cartera' : ''} registrada con éxito${emitReceipt ? ' e impresa en PDF' : ''}!`);
+    } catch (err: any) {
+      alert(err?.message || 'Error al registrar el cobro en el servidor.');
+    } finally {
+      setIsSubmitting(false);
     }
-
-    setIsPaymentModalOpen(false);
-    setPayingCustomer(null);
-    setPaymentAmount('');
-    setPaymentNotes('');
-    setPaymentEmitInvoice(false);
-    setChequeNumber('');
-    setChequeBank('Banco Galicia');
-    setChequeIssuerName('');
-    setChequeIssuerCuit('');
-    setChequeDueDate('');
-    setChequeNotes('');
-
-    alert(`¡Entrega de dinero ${paymentMethod === 'cheque' ? 'y Cheque cargado en Cartera' : ''} registrada con éxito${(shouldEmitPDF || paymentEmitInvoice) ? ' e impresa en PDF' : ''}!`);
   };
 
   return (
@@ -445,19 +398,21 @@ export const CurrentAccountsView: React.FC<CurrentAccountsViewProps> = ({ appSta
                     <DollarSign className="w-4 h-4" />
                     <span>Cobrar Entrega</span>
                   </button>
-                  <button
-                    onClick={() => {
-                      setBillingCustomer(customer);
-                      setBillingAmount(customer.currentBalance > 0 ? customer.currentBalance : '');
-                      setBillingConcept(`Facturación de saldo en Cta. Cte. (${customer.name})`);
-                      setIsBillingModalOpen(true);
-                    }}
-                    className="py-2 px-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs flex items-center space-x-1 transition-colors shadow-xs"
-                    title="Emitir e imprimir Factura A/B/C para este cliente"
-                  >
-                    <Receipt className="w-4 h-4" />
-                    <span>Facturar</span>
-                  </button>
+                  {canManage && (
+                    <button
+                      onClick={() => {
+                        setBillingCustomer(customer);
+                        setBillingAmount(customer.currentBalance > 0 ? customer.currentBalance : '');
+                        setBillingConcept(`Facturación de saldo en Cta. Cte. (${customer.name})`);
+                        setIsBillingModalOpen(true);
+                      }}
+                      className="py-2 px-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs flex items-center space-x-1 transition-colors shadow-xs"
+                      title="Emitir e imprimir Factura A/B/C para este cliente"
+                    >
+                      <Receipt className="w-4 h-4" />
+                      <span>Facturar</span>
+                    </button>
+                  )}
                   <button
                     onClick={() => {
                       setEditingCustomer(customer);
@@ -470,7 +425,7 @@ export const CurrentAccountsView: React.FC<CurrentAccountsViewProps> = ({ appSta
                     <span className="hidden sm:inline">Editar</span>
                   </button>
                   <button
-                    onClick={() => setSelectedCustomer(customer)}
+                    onClick={() => setSelectedCustomerId(customer.id)}
                     className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs flex items-center space-x-1 transition-colors"
                     title="Ver Estado de Cuenta"
                   >
@@ -486,13 +441,15 @@ export const CurrentAccountsView: React.FC<CurrentAccountsViewProps> = ({ appSta
                   >
                     <FileText className="w-4 h-4 text-indigo-600" />
                   </button>
-                  <button
-                    onClick={() => handleDeleteCustomer(customer.id, customer.name)}
-                    className="p-2 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 transition-colors"
-                    title="Eliminar Cliente"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  {canManage && (
+                    <button
+                      onClick={() => handleDeleteCustomer(customer.id, customer.name)}
+                      className="p-2 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 transition-colors"
+                      title="Eliminar Cliente"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
               </div>
             );
@@ -509,7 +466,7 @@ export const CurrentAccountsView: React.FC<CurrentAccountsViewProps> = ({ appSta
                 <h3 className="font-bold text-slate-900 text-base">Estado de Cuenta Corriente e Historial Detallado</h3>
                 <span className="text-xs text-slate-500 font-semibold">{selectedCustomer.name} (DNI/CUIT: {selectedCustomer.dniCuit || 'Sin registrar'})</span>
               </div>
-              <button onClick={() => setSelectedCustomer(null)} className="text-slate-400 hover:text-slate-600">
+              <button onClick={() => setSelectedCustomerId(null)} className="text-slate-400 hover:text-slate-600">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -628,7 +585,7 @@ export const CurrentAccountsView: React.FC<CurrentAccountsViewProps> = ({ appSta
                 <label className="font-semibold text-slate-700 block mb-1">Monto de Entrega / Pago ($) *</label>
                 <input
                   type="number"
-                  min="1"
+                  min="0.01"
                   step="any"
                   required
                   value={paymentAmount}
@@ -890,24 +847,30 @@ export const CurrentAccountsView: React.FC<CurrentAccountsViewProps> = ({ appSta
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="font-semibold text-slate-700 block mb-1">Límite de Crédito ($)</label>
+                  <label className="font-semibold text-slate-700 block mb-1">
+                    Límite de Crédito ($) {!canManage && <span className="text-[10px] text-slate-400">(Solo Encargado/Admin)</span>}
+                  </label>
                   <input
                     type="number"
                     min="0"
                     step="any"
+                    disabled={!canManage}
                     value={editingCustomer.creditLimit ?? 150000}
                     onChange={e => setEditingCustomer({ ...editingCustomer, creditLimit: Number(e.target.value) })}
-                    className="w-full px-3 py-1.5 border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:ring-2 focus:ring-indigo-500 font-semibold"
+                    className="w-full px-3 py-1.5 border border-slate-200 rounded-lg bg-slate-50 disabled:opacity-60 disabled:cursor-not-allowed focus:bg-white focus:ring-2 focus:ring-indigo-500 font-semibold"
                   />
                 </div>
                 <div>
-                  <label className="font-semibold text-slate-700 block mb-1">Saldo Deuda Actual ($)</label>
+                  <label className="font-semibold text-slate-700 block mb-1">
+                    Saldo Deuda Actual ($) {!canManage && <span className="text-[10px] text-slate-400">(Solo Encargado/Admin)</span>}
+                  </label>
                   <input
                     type="number"
                     step="any"
+                    disabled={!canManage}
                     value={editingCustomer.currentBalance ?? 0}
                     onChange={e => setEditingCustomer({ ...editingCustomer, currentBalance: Number(e.target.value) })}
-                    className="w-full px-3 py-1.5 border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:ring-2 focus:ring-indigo-500 font-bold text-red-600"
+                    className="w-full px-3 py-1.5 border border-slate-200 rounded-lg bg-slate-50 disabled:opacity-60 disabled:cursor-not-allowed focus:bg-white focus:ring-2 focus:ring-indigo-500 font-bold text-red-600"
                   />
                 </div>
               </div>
@@ -924,7 +887,7 @@ export const CurrentAccountsView: React.FC<CurrentAccountsViewProps> = ({ appSta
               </div>
 
               <div className="flex items-center justify-between pt-4 border-t border-slate-100">
-                {editingCustomer.id ? (
+                {editingCustomer.id && canManage ? (
                   <button
                     type="button"
                     onClick={() => handleDeleteCustomer(editingCustomer.id!, editingCustomer.name || 'Cliente')}
@@ -982,7 +945,7 @@ export const CurrentAccountsView: React.FC<CurrentAccountsViewProps> = ({ appSta
 
             <form onSubmit={handleEmitInvoice} className="space-y-3">
               <div>
-                <label className="font-semibold text-slate-700 block mb-1">Tipo de Comprobante AFIP *</label>
+                <label className="font-semibold text-slate-700 block mb-1">Tipo de Comprobante (Proforma / Interno) *</label>
                 <div className="grid grid-cols-4 gap-1.5 text-center text-xs">
                   {[
                     { id: 'FACTURA_B', label: 'Factura B' },
@@ -1010,7 +973,7 @@ export const CurrentAccountsView: React.FC<CurrentAccountsViewProps> = ({ appSta
                 <label className="font-semibold text-slate-700 block mb-1">Monto a Facturar ($) *</label>
                 <input
                   type="number"
-                  min="1"
+                  min="0.01"
                   step="any"
                   required
                   value={billingAmount}

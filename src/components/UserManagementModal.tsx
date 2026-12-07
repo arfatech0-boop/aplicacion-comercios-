@@ -17,21 +17,22 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
   currentUser
 }) => {
   const [editingUser, setEditingUser] = useState<Partial<SystemUser> | null>(null);
+  const [isCreating, setIsCreating] = useState(false);
   const [isFormOpen, setIsFormOpen] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
   if (!isOpen) return null;
 
   const handleOpenCreate = () => {
+    setIsCreating(true);
     setEditingUser({
-      id: `user-${Date.now()}`,
       name: '',
       username: '',
       password: '',
       role: 'cashier',
-      active: true,
-      createdAt: new Date().toISOString()
+      active: true
     });
     setErrorMsg('');
     setSuccessMsg('');
@@ -39,7 +40,8 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
   };
 
   const handleOpenEdit = (user: SystemUser) => {
-    setEditingUser({ ...user });
+    setIsCreating(false);
+    setEditingUser({ ...user, password: '' });
     setErrorMsg('');
     setSuccessMsg('');
     setIsFormOpen(true);
@@ -47,22 +49,36 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
 
   const handleSaveUser = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingUser || !editingUser.name || !editingUser.username || !editingUser.password) {
-      setErrorMsg('Por favor complete todos los campos obligatorios.');
+    if (isSubmitting) return;
+    if (!editingUser || !editingUser.name?.trim() || !editingUser.username?.trim()) {
+      setErrorMsg('Por favor complete nombre y usuario.');
+      return;
+    }
+    if (isCreating && (!editingUser.password || editingUser.password.trim().length < 6)) {
+      setErrorMsg('La contraseña inicial debe tener al menos 6 caracteres.');
+      return;
+    }
+    if (!isCreating && editingUser.password && editingUser.password.trim().length > 0 && editingUser.password.trim().length < 6) {
+      setErrorMsg('La nueva contraseña debe tener al menos 6 caracteres.');
       return;
     }
 
     setErrorMsg('');
     setSuccessMsg('');
+    setIsSubmitting(true);
 
-    const res = await DataService.saveUser(editingUser as SystemUser);
+    try {
+      const res = await DataService.saveUser(editingUser);
 
-    if (res.success) {
-      setSuccessMsg('¡Usuario guardado correctamente!');
-      setIsFormOpen(false);
-      setEditingUser(null);
-    } else {
-      setErrorMsg(res.error || 'Error al guardar el usuario.');
+      if (res.success) {
+        setSuccessMsg('¡Usuario guardado correctamente!');
+        setIsFormOpen(false);
+        setEditingUser(null);
+      } else {
+        setErrorMsg(res.error || 'Error al guardar el usuario.');
+      }
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -152,9 +168,11 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                     <span className={`px-2 py-0.5 rounded text-[10px] font-extrabold uppercase ${
                       user.role === 'admin'
                         ? 'bg-purple-100 text-purple-800 border border-purple-200'
+                        : user.role === 'manager'
+                        ? 'bg-amber-100 text-amber-800 border border-amber-200'
                         : 'bg-blue-100 text-blue-800 border border-blue-200'
                     }`}>
-                      {user.role === 'admin' ? 'Administrador' : 'Cajero / Vendedor'}
+                      {user.role === 'admin' ? 'Administrador' : user.role === 'manager' ? 'Encargado' : 'Cajero / Vendedor'}
                     </span>
                   </td>
                   <td className="p-2.5">
@@ -196,7 +214,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
             <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4 text-xs">
               <div className="flex items-center justify-between border-b pb-3">
                 <h4 className="font-bold text-slate-900 text-sm">
-                  {editingUser.createdAt ? 'Editar Usuario / Cambiar Contraseña' : 'Crear Nuevo Usuario'}
+                  {isCreating ? 'Crear Nuevo Usuario' : 'Editar Usuario / Cambiar Contraseña'}
                 </h4>
                 <button onClick={() => setIsFormOpen(false)} className="text-slate-400 hover:text-slate-600">
                   <X className="w-4 h-4" />
@@ -236,11 +254,15 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                 </div>
 
                 <div>
-                  <label className="font-bold text-slate-700 block mb-1">Contraseña *</label>
+                  <label className="font-bold text-slate-700 block mb-1">
+                    {isCreating ? 'Contraseña Inicial (mín. 6 caracteres) *' : 'Nueva Contraseña (mín. 6 caracteres o vacío para mantener)'}
+                  </label>
                   <input
-                    type="text"
-                    required
-                    placeholder="Escriba la clave de acceso"
+                    type="password"
+                    required={isCreating}
+                    minLength={isCreating ? 6 : undefined}
+                    autoComplete="new-password"
+                    placeholder={isCreating ? 'Escriba la clave de acceso' : 'Sin cambios si queda vacío'}
                     value={editingUser.password || ''}
                     onChange={e => setEditingUser({ ...editingUser, password: e.target.value })}
                     className="w-full px-3 py-2 border rounded-lg bg-slate-50 font-mono font-bold text-slate-900 focus:bg-white focus:ring-2 focus:ring-indigo-500"
@@ -255,6 +277,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                     className="w-full px-3 py-2 border rounded-lg bg-slate-50 font-semibold text-slate-900"
                   >
                     <option value="cashier">Cajero / Vendedor (Acceso a POS, Caja y Cobros)</option>
+                    <option value="manager">Encargado (Configuración, Precios y Anulaciones)</option>
                     <option value="admin">Administrador (Acceso Total + Gestión de Usuarios)</option>
                   </select>
                 </div>

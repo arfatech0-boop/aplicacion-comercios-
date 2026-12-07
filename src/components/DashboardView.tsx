@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { AppState } from '../types';
 import { ActiveTab } from './Navbar';
+import { getLocalDateKey } from '../utils/formatters';
 
 interface DashboardViewProps {
   appState: AppState;
@@ -22,10 +23,12 @@ interface DashboardViewProps {
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({ appState, setActiveTab }) => {
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = getLocalDateKey();
 
-  // Stats Calculations
-  const todaySales = appState.sales.filter(s => s.status === 'completed' && s.date.slice(0, 10) === todayStr);
+  // Stats Calculations (using local calendar date to avoid UTC-3 midnight drift; exclude Cta. Cte. payment receipts to avoid double-counting revenue)
+  const todaySales = appState.sales.filter(
+    s => s.status === 'completed' && !s.id.startsWith('sale-pay-') && getLocalDateKey(s.date) === todayStr
+  );
   const totalSalesTodayAmount = todaySales.reduce((acc, s) => acc + s.totalAmount, 0);
 
   const totalCustomerDebt = appState.customers.reduce((acc, c) => acc + c.currentBalance, 0);

@@ -14,21 +14,24 @@ import {
   Package,
   FileCheck
 } from 'lucide-react';
-import { AppState, CustomerWithdrawal, WithdrawalItem, Customer } from '../types';
+import { AppState, CustomerWithdrawal, WithdrawalItem, Customer, SystemUser } from '../types';
 import { DataService } from '../services/dataService';
 import { exportWithdrawalsExcel } from '../utils/excelExporter';
 import { generateWithdrawalReceiptPDF } from '../utils/pdfGenerator';
 
 interface WithdrawalsViewProps {
   appState: AppState;
+  currentUser?: SystemUser | null;
 }
 
-export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({ appState }) => {
+export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({ appState, currentUser }) => {
+  const canManage = currentUser?.role === 'admin' || currentUser?.role === 'manager';
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'pending' | 'billed' | 'returned'>('ALL');
 
   // Bulk Billing Selection State
   const [selectedWithdrawalIds, setSelectedWithdrawalIds] = useState<string[]>([]);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Modal to add new withdrawal
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -68,21 +71,25 @@ export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({ appState }) =>
   };
 
   const handleBillSelectedWithdrawals = async () => {
-    if (selectedWithdrawalIds.length === 0) return;
+    if (selectedWithdrawalIds.length === 0 || isSubmitting) return;
 
     const selectedWithdrawals = appState.withdrawals.filter(w => selectedWithdrawalIds.includes(w.id));
     const totalSelectedAmount = selectedWithdrawals.reduce((sum, w) => sum + w.totalAmount, 0);
 
-    if (!window.confirm(`¿Confirmar facturación unificada de ${selectedWithdrawalIds.length} remito(s) seleccionado(s) por un total de $${totalSelectedAmount.toLocaleString('es-AR')}?`)) {
+    if (!window.confirm(`¿Confirmar facturación unificada de ${selectedWithdrawalIds.length} remito(s) por un total de $${totalSelectedAmount.toLocaleString('es-AR')}?\n\nEsto generará la venta correspondiente y cargará el importe en la Cuenta Corriente del cliente.`)) {
       return;
     }
 
-    for (const w of selectedWithdrawals) {
-      await DataService.updateWithdrawalStatus(w.id, 'billed');
+    setIsSubmitting(true);
+    try {
+      const sales = await DataService.billWithdrawals(selectedWithdrawalIds, 'FACTURA_B', 'current_account');
+      setSelectedWithdrawalIds([]);
+      alert(`¡Se facturaron exitosamente ${selectedWithdrawals.length} remitos en ${sales.length} comprobante(s) por $${totalSelectedAmount.toLocaleString('es-AR')}!`);
+    } catch (err: any) {
+      alert(err?.message || 'Error al facturar los remitos seleccionados.');
+    } finally {
+      setIsSubmitting(false);
     }
-
-    setSelectedWithdrawalIds([]);
-    alert(`¡Se facturaron exitosamente ${selectedWithdrawals.length} remitos por un valor total de $${totalSelectedAmount.toLocaleString('es-AR')}!`);
   };
 
   const handleAddItemToWithdrawal = () => {
@@ -90,8 +97,11 @@ export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({ appState }) =>
     const prod = appState.products.find(p => p.id === selectedProductId);
     if (!prod) return;
 
-    if (prod.stock < addQuantity) {
-      alert(`Stock insuficiente. Stock actual disponible: ${prod.stock} ${prod.unit}`);
+    const existingInList = items.find(i => i.productId === prod.id);
+    const totalRequestedQty = (existingInList?.quantity || 0) + addQuantity;
+
+    if (prod.stock < totalRequestedQty) {
+      alert(`Stock insuficiente. Disponible: ${prod.stock} ${prod.unit} (ya seleccionados: ${existingInList?.quantity || 0}).`);
       return;
     }
 
@@ -112,7 +122,8 @@ export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({ appState }) =>
           productName: prod.name,
           quantity: addQuantity,
           unitPrice: prod.salePrice,
-          totalPrice: addQuantity * prod.salePrice
+          totalPrice: addQuantity * prod.salePrice,
+          unit: prod.unit
         }
       ];
     });
@@ -129,6 +140,7 @@ export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({ appState }) =>
 
   const handleSaveWithdrawal = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     if (!selectedCustomer) {
       alert('Debe seleccionar un cliente para registrar el retiro de mercadería.');
       return;
@@ -138,30 +150,30 @@ export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({ appState }) =>
       return;
     }
 
-    const nextNumber = `RET-${appState.storeInfo.invoicePrefix}-${(appState.withdrawals.length + 46).toString().padStart(5, '0')}`;
+    setIsSubmitting(true);
+    try {
+      await DataService.registerWithdrawal({
+        customerId: selectedCustomer.id,
+        customerName: selectedCustomer.name,
+        items: [...items],
+        totalAmount: totalWithdrawalAmount,
+        status: 'pending',
+        notes,
+        authorizedBy
+      });
 
-    const newWithdrawal: CustomerWithdrawal = {
-      id: `with-${Date.now()}`,
-      withdrawalNumber: nextNumber,
-      customerId: selectedCustomer.id,
-      customerName: selectedCustomer.name,
-      date: new Date().toISOString(),
-      items: [...items],
-      totalAmount: totalWithdrawalAmount,
-      status: 'pending',
-      notes,
-      authorizedBy
-    };
+      setIsModalOpen(false);
+      setItems([]);
+      setSelectedCustomer(null);
+      setNotes('');
+      setAuthorizedBy('');
 
-    await DataService.registerWithdrawal(newWithdrawal);
-
-    setIsModalOpen(false);
-    setItems([]);
-    setSelectedCustomer(null);
-    setNotes('');
-    setAuthorizedBy('');
-
-    alert('¡Retiro de mercadería registrado con éxito y stock descontado!');
+      alert('¡Retiro de mercadería registrado con éxito y stock descontado!');
+    } catch (err: any) {
+      alert(err?.message || 'Error al registrar el retiro en el servidor.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -287,9 +299,13 @@ export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({ appState }) =>
                     <div className="flex items-center space-x-2">
                       <span className="font-extrabold text-slate-900 text-base">{withdrawal.withdrawalNumber}</span>
                       <span className={`px-2 py-0.5 rounded text-[10px] font-extrabold uppercase ${
-                        isPending ? 'bg-amber-100 text-amber-800 border border-amber-300' : 'bg-emerald-100 text-emerald-800'
+                        isPending
+                          ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                          : withdrawal.status === 'returned'
+                          ? 'bg-slate-200 text-slate-700'
+                          : 'bg-emerald-100 text-emerald-800'
                       }`}>
-                        {isPending ? 'Pendiente Facturar' : 'Facturado'}
+                        {isPending ? 'Pendiente Facturar' : withdrawal.status === 'returned' ? 'Devuelto' : 'Facturado'}
                       </span>
                     </div>
                     <p className="text-xs text-slate-500 mt-0.5">
@@ -300,17 +316,47 @@ export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({ appState }) =>
 
                 <div className="flex items-center space-x-2">
                   {isPending && (
-                    <button
-                      onClick={async () => {
-                        if (window.confirm(`¿Marcar remito ${withdrawal.withdrawalNumber} como facturado?`)) {
-                          await DataService.updateWithdrawalStatus(withdrawal.id, 'billed');
-                        }
-                      }}
-                      className="px-3 py-1.5 rounded bg-emerald-50 hover:bg-emerald-600 hover:text-white text-emerald-700 font-bold text-xs flex items-center space-x-1 border border-emerald-200 transition-colors"
-                    >
-                      <CheckCircle2 className="w-4 h-4" />
-                      <span>Facturar Remito</span>
-                    </button>
+                    <>
+                      <button
+                        disabled={isSubmitting}
+                        onClick={async () => {
+                          if (window.confirm(`¿Facturar remito ${withdrawal.withdrawalNumber} y cargar $${withdrawal.totalAmount.toLocaleString('es-AR')} en Cuenta Corriente?`)) {
+                            setIsSubmitting(true);
+                            try {
+                              await DataService.billWithdrawals([withdrawal.id], 'FACTURA_B', 'current_account');
+                            } catch (err: any) {
+                              alert(err?.message || 'Error al facturar el remito.');
+                            } finally {
+                              setIsSubmitting(false);
+                            }
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded bg-emerald-50 hover:bg-emerald-600 hover:text-white disabled:opacity-50 text-emerald-700 font-bold text-xs flex items-center space-x-1 border border-emerald-200 transition-colors"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>Facturar Remito</span>
+                      </button>
+                      {canManage && (
+                        <button
+                          disabled={isSubmitting}
+                          onClick={async () => {
+                            if (window.confirm(`¿Registrar devolución del remito ${withdrawal.withdrawalNumber} y reponer el stock?`)) {
+                              setIsSubmitting(true);
+                              try {
+                                await DataService.updateWithdrawalStatus(withdrawal.id, 'returned');
+                              } catch (err: any) {
+                                alert(err?.message || 'Error al devolver el remito.');
+                              } finally {
+                                setIsSubmitting(false);
+                              }
+                            }
+                          }}
+                          className="px-2.5 py-1.5 rounded bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-700 font-bold text-xs border border-slate-200 transition-colors"
+                        >
+                          Devolver Stock
+                        </button>
+                      )}
+                    </>
                   )}
                   <button
                     onClick={() => generateWithdrawalReceiptPDF(withdrawal, appState.storeInfo)}
@@ -427,7 +473,8 @@ export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({ appState }) =>
                   <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
                     <input
                       type="number"
-                      min="1"
+                      min="0.01"
+                      step="any"
                       value={addQuantity}
                       onChange={e => setAddQuantity(Number(e.target.value))}
                       className="w-20 px-3 py-2 border border-slate-300 rounded-xl bg-white text-center font-extrabold text-slate-900 text-xs focus:ring-2 focus:ring-indigo-500"

@@ -155,16 +155,28 @@ export const StoreSettingsModal: React.FC<StoreSettingsModalProps> = ({ isOpen, 
       businessType: preset.id,
       customCategories: [...preset.categories]
     }));
-    setShouldReplaceCatalog(true);
-    setPresetNotice(`¡Plantilla de "${preset.name}" seleccionada! Se reemplazará el inventario con el catálogo propio de ${preset.name} al guardar.`);
+    // Opt-in only: NEVER auto-replace real inventory on preset click (RT-09)
+    setShouldReplaceCatalog(false);
+    setPresetNotice(`Rubro "${preset.name}" y sus categorías sugeridas seleccionados. Si además desea reemplazar su inventario actual por productos de ejemplo, marque la casilla inferior.`);
   };
 
   const handleLoadCatalogNow = async () => {
-    const catalog = getCatalogForRubro(formData.businessType);
-    await DataService.updateStoreInfo(formData);
-    await DataService.replaceProducts(catalog);
-    setCatalogLoadedNotice(`¡Catálogo de "${formData.businessType}" reemplazado con éxito (${catalog.length} productos de ejemplo cargados)!`);
-    setShouldReplaceCatalog(false);
+    if (
+      !window.confirm(
+        `¡ATENCIÓN! Esto archivará el inventario actual de este comercio y cargará el catálogo de ejemplo para "${formData.businessType}". ¿Desea continuar?`
+      )
+    ) {
+      return;
+    }
+    try {
+      const catalog = getCatalogForRubro(formData.businessType, DataService.getCurrentStoreId());
+      await DataService.updateStoreInfo(formData);
+      await DataService.replaceProducts(catalog);
+      setCatalogLoadedNotice(`¡Catálogo de "${formData.businessType}" reemplazado con éxito (${catalog.length} productos de ejemplo cargados solo en este comercio)!`);
+      setShouldReplaceCatalog(false);
+    } catch (err: any) {
+      alert(err?.message || 'Error al cargar el catálogo del rubro.');
+    }
   };
 
   const handleAddCategory = () => {
@@ -188,18 +200,30 @@ export const StoreSettingsModal: React.FC<StoreSettingsModalProps> = ({ isOpen, 
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    await DataService.updateStoreInfo(formData);
-
-    if (shouldReplaceCatalog) {
-      const catalog = getCatalogForRubro(formData.businessType);
-      await DataService.replaceProducts(catalog);
+    if (
+      shouldReplaceCatalog &&
+      !window.confirm(
+        `¡ATENCIÓN! Marcaste la opción de reemplazar TODO el inventario actual por el catálogo de ejemplo de "${formData.businessType}". ¿Confirmás archivar tus productos actuales?`
+      )
+    ) {
+      return;
     }
+    try {
+      await DataService.updateStoreInfo(formData);
 
-    setIsSaved(true);
-    setTimeout(() => {
-      setIsSaved(false);
-      onClose();
-    }, 1200);
+      if (shouldReplaceCatalog) {
+        const catalog = getCatalogForRubro(formData.businessType, DataService.getCurrentStoreId());
+        await DataService.replaceProducts(catalog);
+      }
+
+      setIsSaved(true);
+      setTimeout(() => {
+        setIsSaved(false);
+        onClose();
+      }, 1200);
+    } catch (err: any) {
+      alert(err?.message || 'Error al guardar la configuración del comercio.');
+    }
   };
 
   return (

@@ -45,12 +45,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ appState }) => {
   ];
 
   const now = new Date();
+  const currentYear = now.getFullYear();
+  const availableYears = [currentYear + 1, currentYear, currentYear - 1, currentYear - 2, currentYear - 3];
   const [selectedMonth, setSelectedMonth] = useState<number>(now.getMonth());
-  const [selectedYear, setSelectedYear] = useState<number>(now.getFullYear());
+  const [selectedYear, setSelectedYear] = useState<number>(currentYear);
 
-  // Filter Sales for selected month/year
+  // Filter Sales for selected month/year (exclude payment receipts sale-pay-* to avoid double-counting revenue & profit)
   const completedSales = appState.sales.filter(s => {
-    if (s.status !== 'completed') return false;
+    if (s.status !== 'completed' || s.id.startsWith('sale-pay-')) return false;
     const d = new Date(s.date);
     return d.getMonth() === selectedMonth && d.getFullYear() === selectedYear;
   });
@@ -136,12 +138,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ appState }) => {
             onChange={e => setSelectedYear(Number(e.target.value))}
             className="px-3 py-2 bg-white border border-slate-200 rounded-lg text-xs font-bold text-slate-800 focus:ring-2 focus:ring-indigo-500"
           >
-            <option value={2026}>2026</option>
-            <option value={2025}>2025</option>
+            {availableYears.map(yr => (
+              <option key={yr} value={yr}>{yr}</option>
+            ))}
           </select>
 
           <button
-            onClick={() => generateMonthlyReportPDF(monthLabel, selectedYear, appState.sales, appState.products, appState.storeInfo)}
+            onClick={() => generateMonthlyReportPDF(monthLabel, selectedYear, completedSales, appState.products, appState.storeInfo)}
             className="flex items-center space-x-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shadow transition-colors"
           >
             <FileText className="w-4 h-4" />
@@ -200,7 +203,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ appState }) => {
                 <BarChart data={chartData} margin={{ top: 10, right: 10, left: 10, bottom: 25 }}>
                   <XAxis dataKey="name" tick={{ fontSize: 11 }} interval={0} angle={-15} textAnchor="end" />
                   <YAxis tick={{ fontSize: 11 }} />
-                  <Tooltip formatter={(value: number) => [`$${value.toLocaleString('es-AR')}`, 'Ingresos']} />
+                  <Tooltip formatter={(value: any) => [`$${Number(value || 0).toLocaleString('es-AR')}`, 'Ingresos']} />
                   <Bar dataKey="Ventas" fill="#4f46e5" radius={[6, 6, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
@@ -233,7 +236,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ appState }) => {
                       <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
                     ))}
                   </Pie>
-                  <Tooltip formatter={(val: number) => `$${val.toLocaleString('es-AR')}`} />
+                  <Tooltip formatter={(val: any) => `$${Number(val || 0).toLocaleString('es-AR')}`} />
                 </PieChart>
               </ResponsiveContainer>
             )}

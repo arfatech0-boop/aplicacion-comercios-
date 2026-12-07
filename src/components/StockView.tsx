@@ -18,7 +18,7 @@ import {
   Printer,
   Tag
 } from 'lucide-react';
-import { AppState, Product, ProductUnit } from '../types';
+import { AppState, Product, ProductUnit, SystemUser } from '../types';
 import { DataService } from '../services/dataService';
 import { exportProductsExcel } from '../utils/excelExporter';
 import { BarcodeLabelModal } from './BarcodeLabelModal';
@@ -27,9 +27,11 @@ import { getCatalogForRubro } from '../data/rubroCatalogs';
 
 interface StockViewProps {
   appState: AppState;
+  currentUser?: SystemUser | null;
 }
 
-export const StockView: React.FC<StockViewProps> = ({ appState }) => {
+export const StockView: React.FC<StockViewProps> = ({ appState, currentUser }) => {
+  const canManage = currentUser?.role === 'admin' || currentUser?.role === 'manager';
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [onlyLowStock, setOnlyLowStock] = useState(false);
@@ -97,7 +99,7 @@ export const StockView: React.FC<StockViewProps> = ({ appState }) => {
     }
 
     const prodToSave: Product = {
-      id: editingProduct.id || `prod-${Date.now()}`,
+      id: editingProduct.id || '',
       code: editingProduct.code,
       name: editingProduct.name,
       category: editingProduct.category || 'General',
@@ -114,58 +116,54 @@ export const StockView: React.FC<StockViewProps> = ({ appState }) => {
       updatedAt: new Date().toISOString()
     };
 
-    await DataService.saveProduct(prodToSave);
-    setIsProductModalOpen(false);
-    setEditingProduct(null);
+    try {
+      await DataService.saveProduct(prodToSave);
+      setIsProductModalOpen(false);
+      setEditingProduct(null);
+    } catch (err: any) {
+      alert(err?.message || 'Error al guardar el producto.');
+    }
   };
 
   const handleDeleteProduct = async (id: string, name: string) => {
     if (window.confirm(`¿Desea eliminar el producto "${name}"?`)) {
-      await DataService.deleteProduct(id);
+      try {
+        await DataService.deleteProduct(id);
+      } catch (err: any) {
+        alert(err?.message || 'Error al eliminar el producto.');
+      }
     }
   };
 
   const handleSaveStockAdjust = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!adjustingProduct || adjustQuantity <= 0) return;
+    if (!adjustingProduct || (adjustType === 'adjust' ? adjustQuantity < 0 : adjustQuantity <= 0)) return;
 
-    let newStock = adjustingProduct.stock;
-    if (adjustType === 'in') newStock += adjustQuantity;
-    else if (adjustType === 'out') newStock = Math.max(0, newStock - adjustQuantity);
-    else if (adjustType === 'adjust') newStock = adjustQuantity;
+    try {
+      await DataService.adjustProductStock(adjustingProduct.id, {
+        type: adjustType,
+        quantity: adjustQuantity,
+        reason: adjustReason || (adjustType === 'in' ? 'Ingreso de compra' : 'Ajuste manual')
+      });
 
-    const updated: Product = {
-      ...adjustingProduct,
-      stock: newStock,
-      updatedAt: new Date().toISOString()
-    };
-
-    await DataService.saveProduct(updated);
-
-    // Also record movement in appState
-    appState.stockMovements.unshift({
-      id: `sm-${Date.now()}`,
-      productId: adjustingProduct.id,
-      productName: adjustingProduct.name,
-      type: adjustType,
-      quantity: adjustQuantity,
-      previousStock: adjustingProduct.stock,
-      newStock,
-      date: new Date().toISOString(),
-      reason: adjustReason || (adjustType === 'in' ? 'Ingreso de compra' : 'Ajuste manual')
-    });
-
-    setIsStockAdjustModalOpen(false);
-    setAdjustingProduct(null);
-    setAdjustReason('');
-    setAdjustQuantity(0);
+      setIsStockAdjustModalOpen(false);
+      setAdjustingProduct(null);
+      setAdjustReason('');
+      setAdjustQuantity(0);
+    } catch (err: any) {
+      alert(err?.message || 'Error al registrar el ajuste de stock.');
+    }
   };
 
   const handleLoadRubroCatalog = async () => {
     const rubroName = appState.storeInfo.businessType || 'Indumentaria / Calzado';
-    if (window.confirm(`¿Desea cargar el catálogo de productos de ejemplo para el rubro "${rubroName}"?\n\nEsto reemplazará la lista actual con productos característicos de ${rubroName} (talles, colores, categorías y marcas).`)) {
-      const catalog = getCatalogForRubro(rubroName);
-      await DataService.replaceProducts(catalog);
+    if (window.confirm(`¿Desea cargar el catálogo de productos de ejemplo para el rubro "${rubroName}"?\n\nEsto reemplazará la lista actual SOLO de este comercio con productos característicos de ${rubroName}.`)) {
+      try {
+        const catalog = getCatalogForRubro(rubroName, DataService.getCurrentStoreId());
+        await DataService.replaceProducts(catalog);
+      } catch (err: any) {
+        alert(err?.message || 'Error al cargar el catálogo del rubro.');
+      }
     }
   };
 
@@ -184,14 +182,16 @@ export const StockView: React.FC<StockViewProps> = ({ appState }) => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            onClick={handleLoadRubroCatalog}
-            className="flex items-center space-x-1.5 px-3 py-2 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 font-bold text-xs transition-colors"
-            title={`Cargar catálogo de ejemplo para ${appState.storeInfo.businessType || 'el rubro seleccionado'}`}
-          >
-            <RefreshCw className="w-3.5 h-3.5 text-indigo-600" />
-            <span>Cargar Catálogo ({appState.storeInfo.businessType?.split('/')[0] || 'Rubro'})</span>
-          </button>
+          {canManage && (
+            <button
+              onClick={handleLoadRubroCatalog}
+              className="flex items-center space-x-1.5 px-3 py-2 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 font-bold text-xs transition-colors"
+              title={`Cargar catálogo de ejemplo para ${appState.storeInfo.businessType || 'el rubro seleccionado'}`}
+            >
+              <RefreshCw className="w-3.5 h-3.5 text-indigo-600" />
+              <span>Cargar Catálogo ({appState.storeInfo.businessType?.split('/')[0] || 'Rubro'})</span>
+            </button>
+          )}
           <button
             onClick={() => {
               setBarcodeModalProduct(appState.products[0] || null);
@@ -210,13 +210,15 @@ export const StockView: React.FC<StockViewProps> = ({ appState }) => {
             <FileSpreadsheet className="w-4 h-4" />
             <span>Exportar Excel</span>
           </button>
-          <button
-            onClick={handleOpenNewProduct}
-            className="flex items-center space-x-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shadow transition-colors"
-          >
-            <Plus className="w-4 h-4" />
-            <span>+ Nuevo Producto</span>
-          </button>
+          {canManage && (
+            <button
+              onClick={handleOpenNewProduct}
+              className="flex items-center space-x-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shadow transition-colors"
+            >
+              <Plus className="w-4 h-4" />
+              <span>+ Nuevo Producto</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -377,34 +379,38 @@ export const StockView: React.FC<StockViewProps> = ({ appState }) => {
                             >
                               <Barcode className="w-4 h-4" />
                             </button>
-                            <button
-                              onClick={() => {
-                                setAdjustingProduct(prod);
-                                setAdjustQuantity(0);
-                                setIsStockAdjustModalOpen(true);
-                              }}
-                              className="px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium text-[11px] transition-colors"
-                              title="Ingreso / Ajuste de stock"
-                            >
-                              Ajustar Stock
-                            </button>
-                            <button
-                              onClick={() => {
-                                setEditingProduct(prod);
-                                setIsProductModalOpen(true);
-                              }}
-                              className="p-1 rounded text-slate-400 hover:text-indigo-600 hover:bg-slate-100"
-                              title="Editar producto"
-                            >
-                              <Edit className="w-4 h-4" />
-                            </button>
-                            <button
-                              onClick={() => handleDeleteProduct(prod.id, prod.name)}
-                              className="p-1 rounded text-slate-400 hover:text-red-600 hover:bg-slate-100"
-                              title="Eliminar producto"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                            {canManage && (
+                              <>
+                                <button
+                                  onClick={() => {
+                                    setAdjustingProduct(prod);
+                                    setAdjustQuantity(0);
+                                    setIsStockAdjustModalOpen(true);
+                                  }}
+                                  className="px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium text-[11px] transition-colors"
+                                  title="Ingreso / Ajuste de stock"
+                                >
+                                  Ajustar Stock
+                                </button>
+                                <button
+                                  onClick={() => {
+                                    setEditingProduct(prod);
+                                    setIsProductModalOpen(true);
+                                  }}
+                                  className="p-1 rounded text-slate-400 hover:text-indigo-600 hover:bg-slate-100"
+                                  title="Editar producto"
+                                >
+                                  <Edit className="w-4 h-4" />
+                                </button>
+                                <button
+                                  onClick={() => handleDeleteProduct(prod.id, prod.name)}
+                                  className="p-1 rounded text-slate-400 hover:text-red-600 hover:bg-slate-100"
+                                  title="Eliminar producto"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </>
+                            )}
                           </td>
                         </tr>
                       );
@@ -703,6 +709,7 @@ export const StockView: React.FC<StockViewProps> = ({ appState }) => {
                   <input
                     type="number"
                     min="0"
+                    step="any"
                     value={editingProduct.stock ?? 0}
                     onChange={e => setEditingProduct({ ...editingProduct, stock: Number(e.target.value) })}
                     className="w-full px-3 py-1.5 border rounded bg-slate-50 text-xs focus:ring-1 focus:ring-indigo-500"
@@ -713,6 +720,7 @@ export const StockView: React.FC<StockViewProps> = ({ appState }) => {
                   <input
                     type="number"
                     min="0"
+                    step="any"
                     value={editingProduct.minStock ?? 5}
                     onChange={e => setEditingProduct({ ...editingProduct, minStock: Number(e.target.value) })}
                     className="w-full px-3 py-1.5 border rounded bg-slate-50 text-xs focus:ring-1 focus:ring-indigo-500"
@@ -765,9 +773,10 @@ export const StockView: React.FC<StockViewProps> = ({ appState }) => {
                 <label className="font-semibold text-slate-700 block mb-1">Cantidad</label>
                 <input
                   type="number"
-                  min="1"
+                  min={adjustType === 'adjust' ? '0' : '0.01'}
+                  step="any"
                   required
-                  value={adjustQuantity || ''}
+                  value={adjustQuantity}
                   onChange={e => setAdjustQuantity(Number(e.target.value))}
                   className="w-full px-3 py-1.5 border rounded bg-slate-50 focus:ring-1 focus:ring-indigo-500"
                 />

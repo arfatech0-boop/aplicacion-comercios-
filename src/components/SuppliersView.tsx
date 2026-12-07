@@ -12,16 +12,19 @@ import {
   Edit,
   Phone,
   Mail,
-  X
+  X,
+  Trash2
 } from 'lucide-react';
-import { AppState, Supplier, GlobalPriceIncreaseLog } from '../types';
+import { AppState, Supplier, GlobalPriceIncreaseLog, SystemUser } from '../types';
 import { DataService } from '../services/dataService';
 
 interface SuppliersViewProps {
   appState: AppState;
+  currentUser?: SystemUser | null;
 }
 
-export const SuppliersView: React.FC<SuppliersViewProps> = ({ appState }) => {
+export const SuppliersView: React.FC<SuppliersViewProps> = ({ appState, currentUser }) => {
+  const canManage = currentUser?.role === 'admin' || currentUser?.role === 'manager';
   const [activeSubTab, setActiveSubTab] = useState<'increase_tool' | 'suppliers_list' | 'increase_history'>('increase_tool');
 
   // Global Price Increase Form State
@@ -38,6 +41,7 @@ export const SuppliersView: React.FC<SuppliersViewProps> = ({ appState }) => {
   // Supplier modal
   const [isSupplierModalOpen, setIsSupplierModalOpen] = useState(false);
   const [editingSupplier, setEditingSupplier] = useState<Partial<Supplier> | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const categories = Array.from(new Set(appState.products.map(p => p.category)));
 
@@ -82,6 +86,7 @@ export const SuppliersView: React.FC<SuppliersViewProps> = ({ appState }) => {
   const previewItems = getAffectedProductsPreview();
 
   const handleApplyGlobalIncrease = async () => {
+    if (isSubmitting) return;
     if (!increasePercentage || increasePercentage <= 0) {
       alert('Por favor ingrese un porcentaje de aumento válido.');
       return;
@@ -92,28 +97,35 @@ export const SuppliersView: React.FC<SuppliersViewProps> = ({ appState }) => {
       return;
     }
 
-    const confirmMsg = `¿Confirma aplicar un aumento global del +${increasePercentage}% a ${previewItems.length} productos? Esta acción actualizará los precios en todo el sistema.`;
+    const confirmMsg = `¿Confirma aplicar un aumento global del +${increasePercentage}% a ${previewItems.length} productos? Esta acción actualizará los precios de este comercio.`;
     if (!window.confirm(confirmMsg)) return;
 
-    const res = await DataService.applyGlobalPriceIncrease({
-      supplierId: selectedSupplierId,
-      categoryFilter: selectedCategoryFilter,
-      percentage: increasePercentage,
-      applyToCost,
-      applyToSale,
-      recalculateMargin
-    });
+    setIsSubmitting(true);
+    try {
+      const res = await DataService.applyGlobalPriceIncrease({
+        supplierId: selectedSupplierId,
+        categoryFilter: selectedCategoryFilter,
+        percentage: increasePercentage,
+        applyToCost,
+        applyToSale,
+        recalculateMargin
+      });
 
-    setIsPreviewModalOpen(false);
-    alert(`¡Aumento aplicado con éxito a ${res.affectedCount} productos!`);
+      setIsPreviewModalOpen(false);
+      alert(`¡Aumento aplicado y guardado con éxito en ${res.affectedCount} productos!`);
+    } catch (err: any) {
+      alert(err?.message || 'Error al aplicar el aumento de precios.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const handleSaveSupplier = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingSupplier?.name) return;
+    if (isSubmitting || !editingSupplier?.name) return;
 
     const supToSave: Supplier = {
-      id: editingSupplier.id || `sup-${Date.now()}`,
+      id: editingSupplier.id || '',
       name: editingSupplier.name,
       cuit: editingSupplier.cuit || '',
       phone: editingSupplier.phone || '',
@@ -122,9 +134,29 @@ export const SuppliersView: React.FC<SuppliersViewProps> = ({ appState }) => {
       notes: editingSupplier.notes || ''
     };
 
-    await DataService.saveSupplier(supToSave);
-    setIsSupplierModalOpen(false);
-    setEditingSupplier(null);
+    setIsSubmitting(true);
+    try {
+      await DataService.saveSupplier(supToSave);
+      setIsSupplierModalOpen(false);
+      setEditingSupplier(null);
+    } catch (err: any) {
+      alert(err?.message || 'Error al guardar el proveedor en el servidor.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleDeleteSupplier = async (supplier: Supplier) => {
+    if (isSubmitting) return;
+    if (!window.confirm(`¿Desea eliminar el proveedor "${supplier.name}"?`)) return;
+    setIsSubmitting(true);
+    try {
+      await DataService.deleteSupplier(supplier.id);
+    } catch (err: any) {
+      alert(err?.message || 'No se pudo eliminar el proveedor.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -136,16 +168,18 @@ export const SuppliersView: React.FC<SuppliersViewProps> = ({ appState }) => {
           <p className="text-xs text-slate-500">Actualice masivamente precios por proveedor o lista de productos con un solo clic.</p>
         </div>
 
-        <button
-          onClick={() => {
-            setEditingSupplier({ name: '', cuit: '', phone: '', email: '', contact: '' });
-            setIsSupplierModalOpen(true);
-          }}
-          className="flex items-center space-x-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shadow transition-colors"
-        >
-          <Plus className="w-4 h-4" />
-          <span>+ Nuevo Proveedor</span>
-        </button>
+        {canManage && (
+          <button
+            onClick={() => {
+              setEditingSupplier({ name: '', cuit: '', phone: '', email: '', contact: '' });
+              setIsSupplierModalOpen(true);
+            }}
+            className="flex items-center space-x-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shadow transition-colors"
+          >
+            <Plus className="w-4 h-4" />
+            <span>+ Nuevo Proveedor</span>
+          </button>
+        )}
       </div>
 
       {/* Sub Tabs */}
@@ -271,18 +305,24 @@ export const SuppliersView: React.FC<SuppliersViewProps> = ({ appState }) => {
             </div>
 
             <div className="pt-2">
-              <button
-                onClick={() => setIsPreviewModalOpen(true)}
-                disabled={previewItems.length === 0}
-                className={`w-full py-3 rounded-lg font-bold text-sm shadow flex items-center justify-center space-x-2 transition-all ${
-                  previewItems.length > 0
-                    ? 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-indigo-900/20'
-                    : 'bg-slate-200 text-slate-400 cursor-not-allowed'
-                }`}
-              >
-                <TrendingUp className="w-4 h-4" />
-                <span>Simular y Revisar ({previewItems.length} productos)</span>
-              </button>
+              {canManage ? (
+                <button
+                  onClick={() => setIsPreviewModalOpen(true)}
+                  disabled={previewItems.length === 0}
+                  className={`w-full py-3 rounded-lg font-bold text-sm shadow flex items-center justify-center space-x-2 transition-all ${
+                    previewItems.length > 0
+                      ? 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-indigo-900/20'
+                      : 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                  }`}
+                >
+                  <TrendingUp className="w-4 h-4" />
+                  <span>Simular y Revisar ({previewItems.length} productos)</span>
+                </button>
+              ) : (
+                <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold text-center">
+                  Solo Administrador o Encargado puede aplicar aumentos masivos de precios.
+                </div>
+              )}
             </div>
           </div>
 
@@ -356,15 +396,27 @@ export const SuppliersView: React.FC<SuppliersViewProps> = ({ appState }) => {
                 <div>
                   <div className="flex items-start justify-between">
                     <h3 className="font-bold text-slate-900 text-base">{supplier.name}</h3>
-                    <button
-                      onClick={() => {
-                        setEditingSupplier(supplier);
-                        setIsSupplierModalOpen(true);
-                      }}
-                      className="p-1 rounded text-slate-400 hover:text-indigo-600"
-                    >
-                      <Edit className="w-4 h-4" />
-                    </button>
+                    {canManage && (
+                      <div className="flex items-center space-x-1">
+                        <button
+                          onClick={() => {
+                            setEditingSupplier(supplier);
+                            setIsSupplierModalOpen(true);
+                          }}
+                          className="p-1 rounded text-slate-400 hover:text-indigo-600"
+                          title="Editar Proveedor"
+                        >
+                          <Edit className="w-4 h-4" />
+                        </button>
+                        <button
+                          onClick={() => handleDeleteSupplier(supplier)}
+                          className="p-1 rounded text-slate-400 hover:text-red-600"
+                          title="Eliminar Proveedor"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    )}
                   </div>
                   <span className="text-xs text-slate-500 font-mono">CUIT: {supplier.cuit || 'Sin registrar'}</span>
 

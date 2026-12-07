@@ -1,8 +1,12 @@
 node_modules/
 build/
 dist/
+dist-server/
 coverage/
 .DS_Store
 *.log
 .env*
 !.env.example
+app-data.json
+app-data.json.bak
+app-data.json.tmp

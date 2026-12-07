@@ -1,4 +1,5 @@
-import { Product, BusinessRubro } from '../types';
+import { Product } from '../types';
+import { generateId } from '../utils/formatters';
 
 export const RUBRO_CATALOGS: Record<string, Product[]> = {
   'Comercio General / Multirrubro': [
@@ -652,45 +653,56 @@ export const RUBRO_CATALOGS: Record<string, Product[]> = {
   ]
 };
 
-export function getCatalogForRubro(rubro: string): Product[] {
-  if (!rubro) return RUBRO_CATALOGS['Comercio General / Multirrubro'];
+function cloneCatalogWithUniqueIds(items: Product[], storeId?: string): Product[] {
+  const now = new Date().toISOString();
+  return items.map(item => ({
+    ...item,
+    id: generateId('prod'),
+    storeId: storeId || item.storeId,
+    archived: false,
+    updatedAt: now
+  }));
+}
+
+export function getCatalogForRubro(rubro: string, storeId?: string): Product[] {
+  if (!rubro) return cloneCatalogWithUniqueIds(RUBRO_CATALOGS['Comercio General / Multirrubro'], storeId);
 
   // Direct key lookup
   if (RUBRO_CATALOGS[rubro]) {
-    return RUBRO_CATALOGS[rubro];
+    return cloneCatalogWithUniqueIds(RUBRO_CATALOGS[rubro], storeId);
   }
 
   // Normalize string matching
-  const key = Object.keys(RUBRO_CATALOGS).find(k => 
+  const key = Object.keys(RUBRO_CATALOGS).find(k =>
     rubro.toLowerCase().includes(k.toLowerCase()) || k.toLowerCase().includes(rubro.toLowerCase())
   );
   if (key && RUBRO_CATALOGS[key]) {
-    return RUBRO_CATALOGS[key];
+    return cloneCatalogWithUniqueIds(RUBRO_CATALOGS[key], storeId);
   }
 
   // Specific keyword fallbacks
   const lower = rubro.toLowerCase();
   if (lower.includes('indumentaria') || lower.includes('ropa') || lower.includes('calzado')) {
-    return RUBRO_CATALOGS['Indumentaria / Calzado'];
+    return cloneCatalogWithUniqueIds(RUBRO_CATALOGS['Indumentaria / Calzado'], storeId);
   }
   if (lower.includes('supermercado') || lower.includes('almacen') || lower.includes('almacén')) {
-    return RUBRO_CATALOGS['Supermercado / Almacén'];
+    return cloneCatalogWithUniqueIds(RUBRO_CATALOGS['Supermercado / Almacén'], storeId);
   }
   if (lower.includes('ferreteria') || lower.includes('ferretería') || lower.includes('corralon') || lower.includes('corralón')) {
-    return RUBRO_CATALOGS['Ferretería / Corralón'];
+    return cloneCatalogWithUniqueIds(RUBRO_CATALOGS['Ferretería / Corralón'], storeId);
   }
   if (lower.includes('electronica') || lower.includes('electrónica') || lower.includes('computacion') || lower.includes('computación')) {
-    return RUBRO_CATALOGS['Electrónica / Computación'];
+    return cloneCatalogWithUniqueIds(RUBRO_CATALOGS['Electrónica / Computación'], storeId);
   }
   if (lower.includes('gastronomia') || lower.includes('gastronomía') || lower.includes('panaderia') || lower.includes('panadería')) {
-    return RUBRO_CATALOGS['Gastronomía / Panadería'];
+    return cloneCatalogWithUniqueIds(RUBRO_CATALOGS['Gastronomía / Panadería'], storeId);
   }
   if (lower.includes('autopartes') || lower.includes('repuestos') || lower.includes('taller')) {
-    return RUBRO_CATALOGS['Autopartes / Repuestos'];
+    return cloneCatalogWithUniqueIds(RUBRO_CATALOGS['Autopartes / Repuestos'], storeId);
   }
   if (lower.includes('servicios') || lower.includes('profesional')) {
-    return RUBRO_CATALOGS['Servicios / Profesional'];
+    return cloneCatalogWithUniqueIds(RUBRO_CATALOGS['Servicios / Profesional'], storeId);
   }
 
-  return RUBRO_CATALOGS['Comercio General / Multirrubro'];
+  return cloneCatalogWithUniqueIds(RUBRO_CATALOGS['Comercio General / Multirrubro'], storeId);
 }

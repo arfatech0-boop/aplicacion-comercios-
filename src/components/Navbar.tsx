@@ -42,6 +42,7 @@ interface NavbarProps {
   setActiveTab: (tab: ActiveTab) => void;
   appState: AppState;
   currentUser?: SystemUser | null;
+  demoModeEnabled?: boolean;
   onOpenSettings?: () => void;
   onOpenCardRates?: () => void;
   onOpenUserManagement?: () => void;
@@ -54,6 +55,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   setActiveTab, 
   appState,
   currentUser,
+  demoModeEnabled = false,
   onOpenSettings,
   onOpenCardRates,
   onOpenUserManagement
@@ -62,9 +64,17 @@ export const Navbar: React.FC<NavbarProps> = ({
   const lowStockCount = appState.products.filter(p => p.stock <= p.minStock).length;
   const isConnected = DataService.isRealtimeConnected();
 
-  const handleResetDemo = () => {
-    if (window.confirm('¿Desea restaurar los datos de demostración iniciales?')) {
-      DataService.resetDemo();
+  const handleResetDemo = async () => {
+    if (currentUser?.role !== 'admin') {
+      alert('Solo un administrador puede restaurar los datos de este comercio.');
+      return;
+    }
+    if (window.confirm('¿Desea restaurar los datos iniciales SOLO de este comercio?')) {
+      try {
+        await DataService.resetDemo();
+      } catch (err: any) {
+        alert(err?.message || 'No se pudo restaurar el comercio.');
+      }
     }
   };
 
@@ -213,7 +223,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
           <div className="mt-2.5 pt-2 border-t border-slate-800/60 flex items-center justify-between text-[10px] text-slate-400 font-mono">
             <span>CUIT: {appState.storeInfo.cuit}</span>
-            <span className="text-emerald-400 font-bold bg-emerald-950/60 px-1.5 py-0.5 rounded border border-emerald-800/40">AFIP OK</span>
+            <span className="text-emerald-400 font-bold bg-emerald-950/60 px-1.5 py-0.5 rounded border border-emerald-800/40">AISLADO</span>
           </div>
         </div>
 
@@ -281,7 +291,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             </button>
           )}
 
-          {onOpenSettings && currentUser?.role === 'admin' && (
+          {onOpenSettings && (currentUser?.role === 'admin' || currentUser?.role === 'manager') && (
             <button
               onClick={onOpenSettings}
               className="w-full flex items-center justify-between p-2 rounded-lg bg-slate-800/60 hover:bg-slate-800 border border-slate-700/60 text-slate-300 hover:text-white text-xs font-bold transition-all"
@@ -299,13 +309,15 @@ export const Navbar: React.FC<NavbarProps> = ({
               <span className={`w-2 h-2 rounded-full ${isConnected ? 'bg-emerald-400 animate-ping' : 'bg-amber-400'}`} />
               <span className="text-[11px] font-medium">{isConnected ? 'Sincronizado SSE' : 'Modo Offline'}</span>
             </div>
-            <button
-              onClick={handleResetDemo}
-              className="text-slate-400 hover:text-indigo-300 p-1"
-              title="Restaurar datos demo"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-            </button>
+            {demoModeEnabled && currentUser?.role === 'admin' && (
+              <button
+                onClick={handleResetDemo}
+                className="text-slate-400 hover:text-indigo-300 p-1"
+                title="Restaurar datos demo"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
       </aside>

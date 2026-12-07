@@ -11,15 +11,17 @@ import {
   Edit,
   Clock
 } from 'lucide-react';
-import { AppState, Cheque, ChequeStatus } from '../types';
+import { AppState, Cheque, ChequeStatus, SystemUser } from '../types';
 import { DataService } from '../services/dataService';
 import { exportChequesExcel } from '../utils/excelExporter';
 
 interface ChequesViewProps {
   appState: AppState;
+  currentUser?: SystemUser | null;
 }
 
-export const ChequesView: React.FC<ChequesViewProps> = ({ appState }) => {
+export const ChequesView: React.FC<ChequesViewProps> = ({ appState, currentUser }) => {
+  const canManage = currentUser?.role === 'admin' || currentUser?.role === 'manager';
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
 
@@ -47,7 +49,7 @@ export const ChequesView: React.FC<ChequesViewProps> = ({ appState }) => {
     if (!editingCheque?.number || !editingCheque?.bank || !editingCheque?.amount) return;
 
     const chequeToSave: Cheque = {
-      id: editingCheque.id || `chq-${Date.now()}`,
+      id: editingCheque.id || '',
       number: editingCheque.number,
       bank: editingCheque.bank,
       issuerName: editingCheque.issuerName || 'Emisor Desconocido',
@@ -61,9 +63,13 @@ export const ChequesView: React.FC<ChequesViewProps> = ({ appState }) => {
       notes: editingCheque.notes || ''
     };
 
-    await DataService.saveCheque(chequeToSave);
-    setIsModalOpen(false);
-    setEditingCheque(null);
+    try {
+      await DataService.saveCheque(chequeToSave);
+      setIsModalOpen(false);
+      setEditingCheque(null);
+    } catch (err: any) {
+      alert(err?.message || 'Error al guardar el cheque en el servidor.');
+    }
   };
 
   const handleChangeStatus = async (cheque: Cheque, newStatus: ChequeStatus) => {
@@ -79,10 +85,13 @@ export const ChequesView: React.FC<ChequesViewProps> = ({ appState }) => {
     const confirmMsg = `¿Desea cambiar el estado del Cheque N° "${cheque.number}" (${cheque.bank}) a "${statusNames[newStatus]}"?`;
     if (!window.confirm(confirmMsg)) return;
 
-    const updatedCheque: Cheque = { ...cheque, status: newStatus };
-    await DataService.saveCheque(updatedCheque);
-
-    alert(`¡Cheque N° ${cheque.number} actualizado a estado "${statusNames[newStatus]}" con éxito!`);
+    try {
+      const updatedCheque: Cheque = { ...cheque, status: newStatus };
+      await DataService.saveCheque(updatedCheque);
+      alert(`¡Cheque N° ${cheque.number} actualizado a estado "${statusNames[newStatus]}" con éxito!`);
+    } catch (err: any) {
+      alert(err?.message || 'Error al actualizar el estado del cheque.');
+    }
   };
 
   return (
@@ -223,54 +232,64 @@ export const ChequesView: React.FC<ChequesViewProps> = ({ appState }) => {
                         </span>
                       </td>
                       <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
-                        {cheque.status === 'in_wallet' ? (
+                        {canManage ? (
                           <>
-                            <button
-                              type="button"
-                              onClick={() => handleChangeStatus(cheque, 'cashed')}
-                              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] shadow-xs transition-colors"
-                              title="Marcar cheque como Cobrado en efectivo"
-                            >
-                              Cobrado
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleChangeStatus(cheque, 'deposited')}
-                              className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold text-[11px] shadow-xs transition-colors"
-                              title="Marcar cheque como Depositado en cuenta bancaria"
-                            >
-                              Depositar
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleChangeStatus(cheque, 'rejected')}
-                              className="px-2 py-1 rounded-lg bg-red-100 hover:bg-red-200 text-red-700 font-bold text-[11px] transition-colors"
-                              title="Marcar cheque como Rechazado / Rebotado"
-                            >
-                              Rechazar
-                            </button>
+                            {cheque.status === 'in_wallet' || cheque.status === 'pending' ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleChangeStatus(cheque, 'cashed')}
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] shadow-xs transition-colors"
+                                  title="Marcar cheque como Cobrado en efectivo"
+                                >
+                                  Cobrado
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleChangeStatus(cheque, 'deposited')}
+                                  className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold text-[11px] shadow-xs transition-colors"
+                                  title="Marcar cheque como Depositado en cuenta bancaria"
+                                >
+                                  Depositar
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleChangeStatus(cheque, 'rejected')}
+                                  className="px-2 py-1 rounded-lg bg-red-100 hover:bg-red-200 text-red-700 font-bold text-[11px] transition-colors"
+                                  title="Marcar cheque como Rechazado / Rebotado"
+                                >
+                                  Rechazar
+                                </button>
+                              </>
+                            ) : cheque.status === 'deposited' || cheque.status === 'endorsed' ? (
+                              <button
+                                type="button"
+                                onClick={() => handleChangeStatus(cheque, 'in_wallet')}
+                                className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[10px] transition-colors"
+                                title="Devolver cheque a En Cartera"
+                              >
+                                Volver a Cartera
+                              </button>
+                            ) : (
+                              <span className="text-[10px] text-slate-400 font-semibold italic">Estado definitivo</span>
+                            )}
+                            {cheque.status !== 'cashed' && cheque.status !== 'rejected' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingCheque(cheque);
+                                  setIsModalOpen(true);
+                                }}
+                                className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors inline-flex items-center justify-center align-middle"
+                                title="Editar detalles del cheque"
+                              >
+                                <Edit className="w-4 h-4" />
+                              </button>
+                            )}
                           </>
                         ) : (
-                          <button
-                            type="button"
-                            onClick={() => handleChangeStatus(cheque, 'in_wallet')}
-                            className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[10px] transition-colors"
-                            title="Devolver cheque a En Cartera"
-                          >
-                            Volver a Cartera
-                          </button>
+                          <span className="text-[10px] text-slate-400 font-medium">Solo consulta</span>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingCheque(cheque);
-                            setIsModalOpen(true);
-                          }}
-                          className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors inline-flex items-center justify-center align-middle"
-                          title="Editar detalles del cheque"
-                        >
-                          <Edit className="w-4 h-4" />
-                        </button>
                       </td>
                     </tr>
                   );
@@ -339,14 +358,15 @@ export const ChequesView: React.FC<ChequesViewProps> = ({ appState }) => {
                 <div>
                   <label className="font-semibold text-slate-700 block mb-1">Estado</label>
                   <select
-                    value={editingCheque.status || 'in_wallet'}
+                    value={canManage ? editingCheque.status || 'in_wallet' : 'in_wallet'}
+                    disabled={!canManage}
                     onChange={e => setEditingCheque({ ...editingCheque, status: e.target.value as any })}
-                    className="w-full px-3 py-1.5 border rounded bg-slate-50"
+                    className="w-full px-3 py-1.5 border rounded bg-slate-50 disabled:opacity-60"
                   >
                     <option value="in_wallet">En Cartera</option>
-                    <option value="cashed">Cobrado</option>
-                    <option value="deposited">Depositado</option>
-                    <option value="rejected">Rechazado</option>
+                    {canManage && <option value="cashed">Cobrado</option>}
+                    {canManage && <option value="deposited">Depositado</option>}
+                    {canManage && <option value="rejected">Rechazado</option>}
                   </select>
                 </div>
               </div>
@@ -357,7 +377,17 @@ export const ChequesView: React.FC<ChequesViewProps> = ({ appState }) => {
                   <input
                     type="date"
                     value={editingCheque.issueDate ? editingCheque.issueDate.slice(0, 10) : ''}
-                    onChange={e => setEditingCheque({ ...editingCheque, issueDate: new Date(e.target.value).toISOString() })}
+                    onChange={e => {
+                      const val = e.target.value;
+                      if (!val) {
+                        setEditingCheque({ ...editingCheque, issueDate: '' });
+                        return;
+                      }
+                      const parsed = new Date(val);
+                      if (!Number.isNaN(parsed.getTime())) {
+                        setEditingCheque({ ...editingCheque, issueDate: parsed.toISOString() });
+                      }
+                    }}
                     className="w-full px-3 py-1.5 border rounded bg-slate-50"
                   />
                 </div>
@@ -366,7 +396,17 @@ export const ChequesView: React.FC<ChequesViewProps> = ({ appState }) => {
                   <input
                     type="date"
                     value={editingCheque.dueDate ? editingCheque.dueDate.slice(0, 10) : ''}
-                    onChange={e => setEditingCheque({ ...editingCheque, dueDate: new Date(e.target.value).toISOString() })}
+                    onChange={e => {
+                      const val = e.target.value;
+                      if (!val) {
+                        setEditingCheque({ ...editingCheque, dueDate: '' });
+                        return;
+                      }
+                      const parsed = new Date(val);
+                      if (!Number.isNaN(parsed.getTime())) {
+                        setEditingCheque({ ...editingCheque, dueDate: parsed.toISOString() });
+                      }
+                    }}
                     className="w-full px-3 py-1.5 border rounded bg-slate-50"
                   />
                 </div>

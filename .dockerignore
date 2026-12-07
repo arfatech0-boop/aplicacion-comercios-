@@ -1,0 +1,12 @@
+node_modules
+dist
+dist-server
+.git
+.env
+.env.*
+!.env.example
+app-data.json
+app-data.json.bak
+app-data.json.tmp
+*.log
+coverage

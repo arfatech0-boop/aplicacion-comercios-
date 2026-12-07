@@ -1,14 +1,63 @@
-import { AppState, Product, Supplier, Customer, Sale, CustomerWithdrawal, Cheque, CashRegister, CustomerTransaction, StockMovement, GlobalPriceIncreaseLog, StoreInfo, SystemUser } from '../types';
-import { initialAppData } from '../data/mockData';
+import {
+  AppState,
+  Product,
+  Supplier,
+  Customer,
+  Sale,
+  CustomerWithdrawal,
+  Cheque,
+  CashRegister,
+  StoreInfo,
+  SystemUser,
+  PublicStoreOption,
+  InvoiceType,
+  PaymentMethod
+} from '../types';
+import { createDefaultStoreInfo } from '../data/mockData';
+import { generateId } from '../utils/formatters';
+
+const EMPTY_STATE: AppState = {
+  currentStoreId: '',
+  stores: [],
+  storeInfo: createDefaultStoreInfo(),
+  products: [],
+  suppliers: [],
+  priceIncreaseLogs: [],
+  customers: [],
+  customerTransactions: [],
+  withdrawals: [],
+  sales: [],
+  cheques: [],
+  cashRegisters: [],
+  stockMovements: [],
+  users: []
+};
+
+export interface PublicConfig {
+  demoModeEnabled: boolean;
+  registrationRequiresCode: boolean;
+  demoStores: PublicStoreOption[];
+}
+
+export class ApiError extends Error {
+  public readonly status: number;
+  public readonly code?: string;
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
 
 export class DataService {
-  private static state: AppState = { ...initialAppData };
+  private static state: AppState = { ...EMPTY_STATE };
   private static listeners: Array<(state: AppState) => void> = [];
+  private static authExpiredListeners: Array<() => void> = [];
   private static isConnected: boolean = false;
   private static eventSource: EventSource | null = null;
 
-  private static currentStoreId: string = localStorage.getItem('gc_store_id') || '';
-  private static currentUserId: string = localStorage.getItem('gc_user_id') || '';
+  private static currentStoreId: string = '';
+  private static currentUserId: string = '';
 
   public static getCurrentStoreId(): string {
     return this.currentStoreId;
@@ -18,205 +67,354 @@ export class DataService {
     return this.currentUserId;
   }
 
-  public static setCurrentSession(storeId: string, userId: string) {
-    this.currentStoreId = storeId;
-    this.currentUserId = userId;
-    localStorage.setItem('gc_store_id', storeId);
-    localStorage.setItem('gc_user_id', userId);
-    this.fetchLatest();
-  }
-
-  public static clearSession() {
-    this.currentStoreId = '';
-    this.currentUserId = '';
-    localStorage.removeItem('gc_store_id');
-    localStorage.removeItem('gc_user_id');
-    this.notify();
+  public static isRealtimeConnected(): boolean {
+    return this.isConnected;
   }
 
   public static getState(): AppState {
-    if (!this.currentStoreId) {
-      return this.state;
-    }
-    return this.getStoreScopedState(this.currentStoreId);
+    return this.state;
   }
 
-  public static getStoreScopedState(storeId: string): AppState {
-    const sId = storeId;
-    
-    // Filter products
-    const products = this.state.products.filter(p => (p as any).storeId === sId || (! (p as any).storeId && sId === 'store-demo-a'));
-    const sales = this.state.sales.filter(s => (s as any).storeId === sId || (! (s as any).storeId && sId === 'store-demo-a'));
-    const customers = this.state.customers.filter(c => (c as any).storeId === sId || (! (c as any).storeId && sId === 'store-demo-a'));
-    const suppliers = this.state.suppliers.filter(sup => (sup as any).storeId === sId || (! (sup as any).storeId && sId === 'store-demo-a'));
-    const cheques = this.state.cheques.filter(chq => (chq as any).storeId === sId || (! (chq as any).storeId && sId === 'store-demo-a'));
-    const cashRegisters = this.state.cashRegisters.filter(cr => (cr as any).storeId === sId || (! (cr as any).storeId && sId === 'store-demo-a'));
-    const withdrawals = this.state.withdrawals.filter(w => (w as any).storeId === sId || (! (w as any).storeId && sId === 'store-demo-a'));
-    const priceIncreaseLogs = this.state.priceIncreaseLogs.filter(log => (log as any).storeId === sId || (! (log as any).storeId && sId === 'store-demo-a'));
-
-    const currentStore = (this.state.stores || []).find(st => st.id === sId);
-
-    const storeInfo: StoreInfo = {
-      ...this.state.storeInfo,
-      name: currentStore ? currentStore.name : this.state.storeInfo.name,
-      cuit: currentStore ? currentStore.cuit : this.state.storeInfo.cuit,
-      businessType: currentStore ? currentStore.businessType : this.state.storeInfo.businessType
-    };
-
-    return {
-      ...this.state,
-      currentStoreId: sId,
-      currentUserId: this.currentUserId,
-      storeInfo,
-      products,
-      sales,
-      customers,
-      suppliers,
-      cheques,
-      cashRegisters,
-      withdrawals,
-      priceIncreaseLogs
+  public static onAuthExpired(listener: () => void): () => void {
+    this.authExpiredListeners.push(listener);
+    return () => {
+      this.authExpiredListeners = this.authExpiredListeners.filter(l => l !== listener);
     };
   }
 
   public static subscribe(listener: (state: AppState) => void): () => void {
     this.listeners.push(listener);
-    // Initial call
-    listener(this.state);
+    listener(this.getState());
     return () => {
       this.listeners = this.listeners.filter(l => l !== listener);
     };
   }
 
   private static notify() {
-    this.listeners.forEach(l => l(this.state));
+    const snapshot = this.getState();
+    this.listeners.forEach(l => l(snapshot));
   }
 
-  public static isRealtimeConnected(): boolean {
-    return this.isConnected;
+  public static clearLocalSession() {
+    this.disconnectSSE();
+    this.currentStoreId = '';
+    this.currentUserId = '';
+    this.state = { ...EMPTY_STATE };
+    // Clean any legacy keys from older versions
+    localStorage.removeItem('gc_auth_token');
+    localStorage.removeItem('gc_store_id');
+    localStorage.removeItem('gc_user_id');
+    localStorage.removeItem('gc_current_user');
+    this.notify();
   }
 
-  public static async init() {
-    // 1. Fetch initial state from server
-    try {
-      const res = await fetch('/api/data');
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success && json.data) {
-          this.state = json.data;
-          this.notify();
-        }
-      }
-    } catch (err) {
-      console.warn('[DataService] Server API unavailable, using local fallback state.', err);
+  private static async request<T = any>(
+    url: string,
+    options: RequestInit = {},
+    idempotency: boolean | string = false
+  ): Promise<T> {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...(options.headers as Record<string, string> | undefined)
+    };
+
+    if (typeof idempotency === 'string' && idempotency.trim()) {
+      headers['Idempotency-Key'] = idempotency.trim();
+    } else if (idempotency === true) {
+      headers['Idempotency-Key'] = generateId('idem');
     }
 
-    // 2. Connect to SSE for real-time multi-device sync
+    let res: Response;
+    try {
+      // HttpOnly session cookie is sent automatically by the browser on same-origin requests
+      res = await fetch(url, { ...options, headers, credentials: 'same-origin' });
+    } catch {
+      throw new ApiError('No se pudo conectar con el servidor. Verifique su conexión y reintente.', 0);
+    }
+
+    let json: any = null;
+    try {
+      json = await res.json();
+    } catch {
+      throw new ApiError(`Respuesta inválida del servidor (HTTP ${res.status}).`, res.status);
+    }
+
+    if (res.status === 401 && !url.endsWith('/api/login') && !url.endsWith('/api/me')) {
+      this.clearLocalSession();
+      this.authExpiredListeners.forEach(cb => cb());
+      throw new ApiError(json?.error || 'Sesión expirada. Inicie sesión nuevamente.', 401, json?.code);
+    }
+
+    if (!res.ok || !json?.success) {
+      throw new ApiError(json?.error || `Error del servidor (HTTP ${res.status}).`, res.status, json?.code);
+    }
+
+    return json as T;
+  }
+
+  // --- PUBLIC CONFIG, AUTH & LOGOUT ---
+
+  public static async fetchPublicConfig(): Promise<PublicConfig> {
+    const json = await this.request<{ success: boolean } & PublicConfig>('/api/public/config', { method: 'GET' });
+    return {
+      demoModeEnabled: !!json.demoModeEnabled,
+      registrationRequiresCode: !!json.registrationRequiresCode,
+      demoStores: json.demoStores || []
+    };
+  }
+
+  public static async login(params: {
+    username: string;
+    password: string;
+    storeId?: string;
+    storeQuery?: string;
+  }): Promise<{ user: SystemUser; storeId: string }> {
+    const json = await this.request<{ success: boolean; user: SystemUser; storeId: string }>('/api/login', {
+      method: 'POST',
+      body: JSON.stringify(params)
+    });
+    this.currentStoreId = json.storeId;
+    this.currentUserId = json.user.id;
+    return { user: json.user, storeId: json.storeId };
+  }
+
+  public static async logout(): Promise<void> {
+    try {
+      await fetch('/api/logout', { method: 'POST', credentials: 'same-origin' });
+    } catch {
+      // ignore network error on logout
+    }
+    this.clearLocalSession();
+  }
+
+  public static async registerStore(payload: {
+    storeName: string;
+    cuit: string;
+    businessType: string;
+    adminName: string;
+    adminUsername: string;
+    adminPassword: string;
+    inviteCode?: string;
+  }): Promise<{ user: SystemUser; storeId: string }> {
+    const json = await this.request<{ success: boolean; user: SystemUser; storeId: string }>('/api/stores/register', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    this.currentStoreId = json.storeId;
+    this.currentUserId = json.user.id;
+    return { user: json.user, storeId: json.storeId };
+  }
+
+  public static async verifySession(): Promise<SystemUser | null> {
+    try {
+      const json = await this.request<{ success: boolean; user: SystemUser; storeId: string }>('/api/me', {
+        method: 'GET'
+      });
+      this.currentStoreId = json.storeId;
+      this.currentUserId = json.user.id;
+      return json.user;
+    } catch {
+      this.clearLocalSession();
+      return null;
+    }
+  }
+
+  // --- SESSION INIT & REALTIME SSE (Authenticated via HttpOnly cookie — ZERO token in URL!) ---
+
+  public static async init(): Promise<void> {
+    if (!this.currentUserId) return;
+    await this.fetchLatest();
     this.connectSSE();
   }
 
+  public static disconnectSSE() {
+    if (this.eventSource) {
+      try {
+        this.eventSource.close();
+      } catch {
+        // ignore
+      }
+      this.eventSource = null;
+    }
+    this.isConnected = false;
+  }
+
   private static connectSSE() {
-    if (typeof EventSource === 'undefined') return;
+    if (typeof EventSource === 'undefined' || !this.currentUserId) return;
+    this.disconnectSSE();
 
     try {
-      this.eventSource = new EventSource('/api/events');
+      const es = new EventSource('/api/events', { withCredentials: true });
+      this.eventSource = es;
 
-      this.eventSource.onopen = () => {
+      es.onopen = () => {
         this.isConnected = true;
-        console.log('[Realtime] Connected to SSE server.');
         this.notify();
       };
 
-      this.eventSource.onmessage = (event) => {
+      es.onmessage = event => {
         try {
-          const payload = JSON.parse(event.data);
-          if (payload.type === 'FULL_SYNC' && payload.payload) {
-            this.state = payload.payload;
-          } else if (payload.type === 'STORE_INFO_UPDATED' && payload.payload) {
-            this.state = { ...this.state, storeInfo: payload.payload };
-          } else if (payload.type === 'PRODUCTS_UPDATED' && payload.payload) {
-            this.state = { ...this.state, products: payload.payload };
-          } else if (payload.type === 'CUSTOMERS_UPDATED' && payload.payload) {
-            this.state = { ...this.state, customers: payload.payload };
-          } else if (payload.payload && payload.payload.state) {
-            this.state = payload.payload.state;
-          } else if (payload.payload && payload.payload.data) {
-            this.state = payload.payload.data;
+          const msg = JSON.parse(event.data);
+          const { type, payload } = msg;
+
+          if (type === 'CONNECTED') return;
+
+          if (type === 'FULL_SYNC' && payload) {
+            this.state = payload;
+          } else if (type === 'STORE_INFO_UPDATED' && payload) {
+            this.state = { ...this.state, storeInfo: payload };
+          } else if (type === 'USERS_UPDATED' && Array.isArray(payload)) {
+            this.state = { ...this.state, users: payload };
+          } else if (type === 'SUPPLIERS_UPDATED' && Array.isArray(payload)) {
+            this.state = { ...this.state, suppliers: payload };
+          } else if (type === 'PRODUCTS_UPDATED' && Array.isArray(payload)) {
+            this.state = { ...this.state, products: payload };
+          } else if (type === 'STOCK_ADJUSTED' && payload) {
+            this.state = {
+              ...this.state,
+              products: payload.products || this.state.products,
+              stockMovements: payload.stockMovements || this.state.stockMovements
+            };
+          } else if (type === 'PRICES_UPDATED' && payload) {
+            this.state = {
+              ...this.state,
+              products: payload.products || this.state.products,
+              priceIncreaseLogs: payload.priceIncreaseLogs || this.state.priceIncreaseLogs
+            };
+          } else if (type === 'SALE_COMPLETED' && payload) {
+            const exists = payload.sale && this.state.sales.some(s => s.id === payload.sale.id);
+            this.state = {
+              ...this.state,
+              sales: payload.sale && !exists ? [payload.sale, ...this.state.sales] : this.state.sales,
+              products: payload.products || this.state.products,
+              customers: payload.customers || this.state.customers,
+              customerTransactions: payload.customerTransactions || this.state.customerTransactions,
+              cashRegisters: payload.cashRegisters || this.state.cashRegisters,
+              stockMovements: payload.stockMovements || this.state.stockMovements
+            };
+          } else if (type === 'CUSTOMERS_UPDATED' && payload) {
+            this.state = {
+              ...this.state,
+              customers: Array.isArray(payload) ? payload : payload.customers || this.state.customers,
+              customerTransactions: payload.customerTransactions || this.state.customerTransactions
+            };
+          } else if (type === 'CUSTOMER_PAYMENT' && payload) {
+            this.state = {
+              ...this.state,
+              customers: payload.customers || this.state.customers,
+              customerTransactions: payload.customerTransactions || this.state.customerTransactions,
+              cashRegisters: payload.cashRegisters || this.state.cashRegisters,
+              sales: payload.sales || this.state.sales,
+              cheques: payload.cheques || this.state.cheques
+            };
+          } else if (type === 'WITHDRAWAL_REGISTERED' && payload) {
+            this.state = {
+              ...this.state,
+              withdrawals: payload.withdrawals || this.state.withdrawals,
+              products: payload.products || this.state.products,
+              stockMovements: payload.stockMovements || this.state.stockMovements
+            };
+          } else if (type === 'CHEQUES_UPDATED' && payload) {
+            this.state = {
+              ...this.state,
+              cheques: Array.isArray(payload) ? payload : payload.cheques || this.state.cheques,
+              cashRegisters: payload.cashRegisters || this.state.cashRegisters,
+              customers: payload.customers || this.state.customers,
+              customerTransactions: payload.customerTransactions || this.state.customerTransactions
+            };
+          } else if (type === 'CASH_UPDATED' && Array.isArray(payload)) {
+            this.state = { ...this.state, cashRegisters: payload };
           } else {
-            // Re-fetch state
             this.fetchLatest();
+            return;
           }
+
           this.notify();
         } catch (e) {
-          console.error('[Realtime] Parse error:', e);
+          console.error('[Realtime] SSE parse error:', e);
         }
       };
 
-      this.eventSource.onerror = () => {
+      es.onerror = () => {
         this.isConnected = false;
         this.notify();
-        // EventSource handles automatic reconnection
       };
     } catch (e) {
       console.warn('[Realtime] Failed to initialize SSE stream:', e);
     }
   }
 
-  public static async fetchLatest() {
-    try {
-      const res = await fetch('/api/data');
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success && json.data) {
-          this.state = json.data;
-          this.notify();
-        }
-      }
-    } catch (err) {
-      console.error('[DataService] Fetch latest error:', err);
-    }
+  public static async fetchLatest(): Promise<void> {
+    const json = await this.request<{ success: boolean; data: AppState }>('/api/data', { method: 'GET' });
+    this.state = json.data;
+    this.notify();
   }
 
-  // --- ACTIONS ---
+  // --- PRODUCTS ---
 
-  public static async saveProduct(product: Product): Promise<void> {
-    const itemWithStore = { ...product, storeId: (product as any).storeId || this.currentStoreId || 'store-demo-a' };
-    try {
-      const res = await fetch('/api/products', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(itemWithStore)
-      });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success) {
-          await this.fetchLatest();
-          return;
-        }
-      }
-    } catch (e) {
-      console.warn('[DataService] Fallback to client state edit');
-    }
+  public static async saveProduct(product: Product): Promise<Product> {
+    const json = await this.request<{ success: boolean; product: Product; data: Product[] }>('/api/products', {
+      method: 'POST',
+      body: JSON.stringify(product)
+    });
+    this.state = { ...this.state, products: json.data };
+    this.notify();
+    return json.product;
+  }
 
-    const index = this.state.products.findIndex(p => p.id === itemWithStore.id);
-    if (index >= 0) {
-      this.state.products[index] = itemWithStore;
-    } else {
-      this.state.products.unshift(itemWithStore);
-    }
+  public static async adjustProductStock(
+    productId: string,
+    params: { type: 'in' | 'out' | 'adjust'; quantity: number; reason: string }
+  ): Promise<void> {
+    const json = await this.request<{
+      success: boolean;
+      products: Product[];
+      stockMovements: AppState['stockMovements'];
+    }>(
+      `/api/products/${encodeURIComponent(productId)}/adjust-stock`,
+      { method: 'POST', body: JSON.stringify(params) },
+      true
+    );
+    this.state = { ...this.state, products: json.products, stockMovements: json.stockMovements };
     this.notify();
   }
 
   public static async deleteProduct(id: string): Promise<void> {
-    try {
-      const res = await fetch(`/api/products/${id}`, { method: 'DELETE' });
-      if (res.ok) {
-        await this.fetchLatest();
-        return;
-      }
-    } catch (e) {}
+    const json = await this.request<{ success: boolean; data: Product[] }>(
+      `/api/products/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    );
+    this.state = { ...this.state, products: json.data };
+    this.notify();
+  }
 
-    this.state.products = this.state.products.filter(p => p.id !== id);
+  public static async replaceProducts(products: Product[]): Promise<void> {
+    const json = await this.request<{ success: boolean; data: Product[] }>('/api/products/replace', {
+      method: 'POST',
+      body: JSON.stringify({ products })
+    });
+    this.state = { ...this.state, products: json.data };
+    this.notify();
+  }
+
+  // --- SUPPLIERS & GLOBAL PRICE INCREASE ---
+
+  public static async saveSupplier(supplier: Supplier): Promise<Supplier> {
+    const json = await this.request<{ success: boolean; supplier: Supplier; data: Supplier[] }>('/api/suppliers', {
+      method: 'POST',
+      body: JSON.stringify(supplier)
+    });
+    this.state = { ...this.state, suppliers: json.data };
+    this.notify();
+    return json.supplier;
+  }
+
+  public static async deleteSupplier(id: string): Promise<void> {
+    const json = await this.request<{ success: boolean; data: Supplier[] }>(
+      `/api/suppliers/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    );
+    this.state = { ...this.state, suppliers: json.data };
     this.notify();
   }
 
@@ -228,108 +426,115 @@ export class DataService {
     applyToSale: boolean;
     recalculateMargin: boolean;
   }): Promise<{ affectedCount: number }> {
-    try {
-      const res = await fetch('/api/suppliers/increase-prices', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params)
-      });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success) {
-          this.state = json.data;
-          this.notify();
-          return { affectedCount: json.affectedCount };
-        }
-      }
-    } catch (e) {}
-
-    // Fallback client side implementation
-    const factor = 1 + params.percentage / 100;
-    let count = 0;
-    this.state.products = this.state.products.map(p => {
-      let match = true;
-      if (params.supplierId && params.supplierId !== 'ALL' && p.supplierId !== params.supplierId) match = false;
-      if (params.categoryFilter && params.categoryFilter !== 'ALL' && p.category !== params.categoryFilter) match = false;
-
-      if (match) {
-        count++;
-        let newCost = p.costPrice;
-        let newSale = p.salePrice;
-        if (params.applyToCost) newCost = Math.round(p.costPrice * factor);
-        if (params.applyToSale) {
-          if (params.recalculateMargin && params.applyToCost) {
-            const marginRatio = p.salePrice / (p.costPrice || 1);
-            newSale = Math.round(newCost * marginRatio);
-          } else {
-            newSale = Math.round(p.salePrice * factor);
-          }
-        }
-        return { ...p, costPrice: newCost, salePrice: newSale, updatedAt: new Date().toISOString() };
-      }
-      return p;
-    });
-
-    const supplierObj = this.state.suppliers.find(s => s.id === params.supplierId);
-    this.state.priceIncreaseLogs.unshift({
-      id: `inc-${Date.now()}`,
-      supplierId: params.supplierId,
-      supplierName: params.supplierId === 'ALL' ? 'Todos los Proveedores' : (supplierObj?.name || 'Proveedor'),
-      categoryFilter: params.categoryFilter,
-      percentage: params.percentage,
-      applyToCost: params.applyToCost,
-      applyToSale: params.applyToSale,
-      recalculateMargin: params.recalculateMargin,
-      affectedProductsCount: count,
-      date: new Date().toISOString()
-    });
-
+    const json = await this.request<{
+      success: boolean;
+      affectedCount: number;
+      products: Product[];
+      priceIncreaseLogs: AppState['priceIncreaseLogs'];
+    }>('/api/suppliers/increase-prices', { method: 'POST', body: JSON.stringify(params) }, true);
+    this.state = { ...this.state, products: json.products, priceIncreaseLogs: json.priceIncreaseLogs };
     this.notify();
-    return { affectedCount: count };
+    return { affectedCount: json.affectedCount };
   }
 
-  public static async processSale(sale: Sale): Promise<void> {
-    try {
-      const res = await fetch('/api/sales', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(sale)
-      });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success) {
-          this.state = json.data;
-          this.notify();
-          return;
-        }
-      }
-    } catch (e) {}
+  // --- SALES & CANCELLATION ---
 
-    // Client fallback
-    sale.items.forEach(item => {
-      const prod = this.state.products.find(p => p.id === item.productId);
-      if (prod) {
-        prod.stock = Math.max(0, prod.stock - item.quantity);
-      }
-    });
-    this.state.sales.unshift(sale);
+  public static async processSale(sale: Partial<Sale> & { cardSurchargePercent?: number }): Promise<Sale> {
+    const json = await this.request<{
+      success: boolean;
+      sale: Sale;
+      products: Product[];
+      customers: Customer[];
+      customerTransactions: AppState['customerTransactions'];
+      cashRegisters: CashRegister[];
+      stockMovements: AppState['stockMovements'];
+    }>('/api/sales', { method: 'POST', body: JSON.stringify(sale) }, true);
 
-    if (sale.paymentMethod === 'current_account' && sale.customerId) {
-      const customer = this.state.customers.find(c => c.id === sale.customerId);
-      if (customer) {
-        customer.currentBalance += sale.totalAmount;
-        this.state.customerTransactions.unshift({
-          id: `tx-${Date.now()}`,
-          customerId: customer.id,
-          type: 'sale',
-          amount: sale.totalAmount,
-          balanceAfter: customer.currentBalance,
-          date: sale.date,
-          description: `Venta ${sale.invoiceNumber} a Cta Cte`
-        });
-      }
+    const exists = this.state.sales.some(s => s.id === json.sale.id);
+    this.state = {
+      ...this.state,
+      sales: exists ? this.state.sales : [json.sale, ...this.state.sales],
+      products: json.products,
+      customers: json.customers,
+      customerTransactions: json.customerTransactions,
+      cashRegisters: json.cashRegisters,
+      stockMovements: json.stockMovements
+    };
+    this.notify();
+    return json.sale;
+  }
+
+  public static async invoiceCustomerService(
+    customerId: string,
+    params: {
+      amount: number;
+      concept: string;
+      invoiceType: InvoiceType;
+      paymentMethod: PaymentMethod;
     }
+  ): Promise<Sale> {
+    const json = await this.request<{
+      success: boolean;
+      sale: Sale;
+      products: Product[];
+      customers: Customer[];
+      customerTransactions: AppState['customerTransactions'];
+      cashRegisters: CashRegister[];
+      stockMovements: AppState['stockMovements'];
+    }>(
+      `/api/customers/${encodeURIComponent(customerId)}/invoice`,
+      { method: 'POST', body: JSON.stringify(params) },
+      true
+    );
 
+    const exists = this.state.sales.some(s => s.id === json.sale.id);
+    this.state = {
+      ...this.state,
+      sales: exists ? this.state.sales : [json.sale, ...this.state.sales],
+      products: json.products,
+      customers: json.customers,
+      customerTransactions: json.customerTransactions,
+      cashRegisters: json.cashRegisters,
+      stockMovements: json.stockMovements
+    };
+    this.notify();
+    return json.sale;
+  }
+
+  public static async cancelSale(saleId: string, reason: string): Promise<Sale> {
+    const json = await this.request<{ success: boolean; sale: Sale; data: AppState }>(
+      `/api/sales/${encodeURIComponent(saleId)}/cancel`,
+      { method: 'POST', body: JSON.stringify({ reason }) }
+    );
+    this.state = json.data;
+    this.notify();
+    return json.sale;
+  }
+
+  // --- CUSTOMERS & PAYMENTS ---
+
+  public static async saveCustomer(customer: Customer): Promise<Customer> {
+    const json = await this.request<{
+      success: boolean;
+      customer: Customer;
+      customers: Customer[];
+      customerTransactions: AppState['customerTransactions'];
+    }>('/api/customers', { method: 'POST', body: JSON.stringify(customer) });
+    this.state = {
+      ...this.state,
+      customers: json.customers,
+      customerTransactions: json.customerTransactions
+    };
+    this.notify();
+    return json.customer;
+  }
+
+  public static async deleteCustomer(id: string): Promise<void> {
+    const json = await this.request<{ success: boolean; data: Customer[] }>(
+      `/api/customers/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    );
+    this.state = { ...this.state, customers: json.data };
     this.notify();
   }
 
@@ -338,247 +543,240 @@ export class DataService {
     amount: number;
     paymentMethod: string;
     notes?: string;
+    emitReceiptSale?: boolean;
+    invoiceType?: InvoiceType;
+    chequeData?: {
+      number: string;
+      bank: string;
+      issuerName?: string;
+      issuerCuit?: string;
+      issueDate?: string;
+      dueDate?: string;
+      notes?: string;
+    };
+  }): Promise<{ receiptSale?: Sale }> {
+    const json = await this.request<{
+      success: boolean;
+      receiptSale?: Sale;
+      cheques?: Cheque[];
+      customers: Customer[];
+      customerTransactions: AppState['customerTransactions'];
+      cashRegisters: CashRegister[];
+      sales: Sale[];
+    }>('/api/customers/payment', { method: 'POST', body: JSON.stringify(params) }, true);
+    this.state = {
+      ...this.state,
+      customers: json.customers,
+      customerTransactions: json.customerTransactions,
+      cashRegisters: json.cashRegisters,
+      sales: json.sales,
+      cheques: json.cheques || this.state.cheques
+    };
+    this.notify();
+    return { receiptSale: json.receiptSale };
+  }
+
+  // --- PAGINATED HISTORY QUERIES (FIN-09) ---
+
+  public static async fetchSalesPage(params: {
+    page?: number;
+    limit?: number;
+    q?: string;
+    status?: string;
+    paymentMethod?: string;
+  } = {}): Promise<{ data: Sale[]; pagination: { page: number; limit: number; total: number; totalPages: number } }> {
+    const qs = new URLSearchParams();
+    if (params.page) qs.set('page', String(params.page));
+    if (params.limit) qs.set('limit', String(params.limit));
+    if (params.q) qs.set('q', params.q);
+    if (params.status) qs.set('status', params.status);
+    if (params.paymentMethod) qs.set('paymentMethod', params.paymentMethod);
+    const json = await this.request<{
+      success: boolean;
+      data: Sale[];
+      pagination: { page: number; limit: number; total: number; totalPages: number };
+    }>(`/api/sales?${qs.toString()}`, { method: 'GET' });
+    return { data: json.data, pagination: json.pagination };
+  }
+
+  public static async fetchStockMovementsPage(
+    page = 1,
+    limit = 50
+  ): Promise<{ data: AppState['stockMovements']; pagination: { page: number; limit: number; total: number; totalPages: number } }> {
+    const json = await this.request<{
+      success: boolean;
+      data: AppState['stockMovements'];
+      pagination: { page: number; limit: number; total: number; totalPages: number };
+    }>(`/api/stock-movements?page=${page}&limit=${limit}`, { method: 'GET' });
+    return { data: json.data, pagination: json.pagination };
+  }
+
+  public static async fetchCustomerTransactionsPage(
+    customerId?: string,
+    page = 1,
+    limit = 50
+  ): Promise<{ data: AppState['customerTransactions']; pagination: { page: number; limit: number; total: number; totalPages: number } }> {
+    const qs = new URLSearchParams({ page: String(page), limit: String(limit) });
+    if (customerId) qs.set('customerId', customerId);
+    const json = await this.request<{
+      success: boolean;
+      data: AppState['customerTransactions'];
+      pagination: { page: number; limit: number; total: number; totalPages: number };
+    }>(`/api/customer-transactions?${qs.toString()}`, { method: 'GET' });
+    return { data: json.data, pagination: json.pagination };
+  }
+
+  // --- WITHDRAWALS ---
+
+  public static async registerWithdrawal(withdrawal: Partial<CustomerWithdrawal>): Promise<CustomerWithdrawal> {
+    const json = await this.request<{
+      success: boolean;
+      withdrawal: CustomerWithdrawal;
+      withdrawals: CustomerWithdrawal[];
+      products: Product[];
+      stockMovements: AppState['stockMovements'];
+    }>('/api/withdrawals', { method: 'POST', body: JSON.stringify(withdrawal) }, true);
+    this.state = {
+      ...this.state,
+      withdrawals: json.withdrawals,
+      products: json.products,
+      stockMovements: json.stockMovements
+    };
+    this.notify();
+    return json.withdrawal;
+  }
+
+  public static async billWithdrawals(
+    withdrawalIds: string[],
+    invoiceType: InvoiceType = 'FACTURA_B',
+    paymentMethod: PaymentMethod = 'current_account'
+  ): Promise<Sale[]> {
+    const json = await this.request<{ success: boolean; sales: Sale[]; data: AppState }>(
+      '/api/withdrawals/bill',
+      { method: 'POST', body: JSON.stringify({ withdrawalIds, invoiceType, paymentMethod }) },
+      true
+    );
+    this.state = json.data;
+    this.notify();
+    return json.sales;
+  }
+
+  public static async updateWithdrawalStatus(
+    id: string,
+    status: 'pending' | 'billed' | 'returned'
+  ): Promise<void> {
+    const json = await this.request<{ success: boolean; data: AppState }>(
+      `/api/withdrawals/${encodeURIComponent(id)}/status`,
+      { method: 'PATCH', body: JSON.stringify({ status }) }
+    );
+    this.state = json.data;
+    this.notify();
+  }
+
+  // --- CHEQUES ---
+
+  public static async saveCheque(cheque: Cheque): Promise<Cheque> {
+    const json = await this.request<{
+      success: boolean;
+      cheque: Cheque;
+      cheques: Cheque[];
+      cashRegisters: CashRegister[];
+      customers: Customer[];
+      customerTransactions: AppState['customerTransactions'];
+    }>('/api/cheques', { method: 'POST', body: JSON.stringify(cheque) });
+    this.state = {
+      ...this.state,
+      cheques: json.cheques,
+      cashRegisters: json.cashRegisters,
+      customers: json.customers,
+      customerTransactions: json.customerTransactions
+    };
+    this.notify();
+    return json.cheque;
+  }
+
+  // --- CASH REGISTERS ---
+
+  public static async openCashRegister(initialAmount: number, notes?: string): Promise<CashRegister> {
+    const json = await this.request<{ success: boolean; cashRegister: CashRegister; data: CashRegister[] }>(
+      '/api/cash-registers/open',
+      { method: 'POST', body: JSON.stringify({ initialAmount, notes }) }
+    );
+    this.state = { ...this.state, cashRegisters: json.data };
+    this.notify();
+    return json.cashRegister;
+  }
+
+  public static async addCashMovement(params: {
+    type: 'in' | 'out';
+    amount: number;
+    description: string;
+    category?: string;
   }): Promise<void> {
-    try {
-      const res = await fetch('/api/customers/payment', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params)
-      });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success) {
-          this.state = json.data;
-          this.notify();
-          return;
-        }
-      }
-    } catch (e) {}
-
-    const customer = this.state.customers.find(c => c.id === params.customerId);
-    if (customer) {
-      customer.currentBalance = Math.max(0, customer.currentBalance - params.amount);
-      this.state.customerTransactions.unshift({
-        id: `tx-${Date.now()}`,
-        customerId: customer.id,
-        type: 'payment',
-        amount: params.amount,
-        balanceAfter: customer.currentBalance,
-        date: new Date().toISOString(),
-        description: `Pago a Cta Cte (${params.paymentMethod}) ${params.notes || ''}`
-      });
-      this.notify();
-    }
+    const json = await this.request<{ success: boolean; data: CashRegister[] }>(
+      '/api/cash-registers/movement',
+      { method: 'POST', body: JSON.stringify(params) },
+      true
+    );
+    this.state = { ...this.state, cashRegisters: json.data };
+    this.notify();
   }
 
-  public static async registerWithdrawal(withdrawal: CustomerWithdrawal): Promise<void> {
-    try {
-      const res = await fetch('/api/withdrawals', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(withdrawal)
-      });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success) {
-          this.state = json.data;
-          this.notify();
-          return;
-        }
-      }
-    } catch (e) {}
+  public static async closeCashRegister(actualTotal: number, notes?: string): Promise<CashRegister> {
+    const json = await this.request<{ success: boolean; cashRegister: CashRegister; data: CashRegister[] }>(
+      '/api/cash-registers/close',
+      { method: 'POST', body: JSON.stringify({ actualTotal, notes }) }
+    );
+    this.state = { ...this.state, cashRegisters: json.data };
+    this.notify();
+    return json.cashRegister;
+  }
 
-    withdrawal.items.forEach(item => {
-      const prod = this.state.products.find(p => p.id === item.productId);
-      if (prod) {
-        prod.stock = Math.max(0, prod.stock - item.quantity);
-      }
+  // --- STORE SETTINGS, DEMO RESET & USERS ---
+
+  public static async updateStoreInfo(info: Partial<StoreInfo>): Promise<StoreInfo> {
+    const json = await this.request<{ success: boolean; data: StoreInfo }>('/api/store-info', {
+      method: 'POST',
+      body: JSON.stringify(info)
     });
-    this.state.withdrawals.unshift(withdrawal);
+    this.state = { ...this.state, storeInfo: json.data };
     this.notify();
-  }
-
-  public static async updateWithdrawalStatus(id: string, status: 'pending' | 'billed' | 'returned'): Promise<void> {
-    try {
-      const res = await fetch(`/api/withdrawals/${id}/status`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status })
-      });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success) {
-          await this.fetchLatest();
-          return;
-        }
-      }
-    } catch (e) {}
-
-    const item = this.state.withdrawals.find(w => w.id === id);
-    if (item) {
-      item.status = status;
-      this.notify();
-    }
-  }
-
-  public static async saveCheque(cheque: Cheque): Promise<void> {
-    try {
-      const res = await fetch('/api/cheques', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(cheque)
-      });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success) {
-          this.state = json.data;
-          this.notify();
-          return;
-        }
-      }
-    } catch (e) {}
-
-    const index = this.state.cheques.findIndex(c => c.id === cheque.id);
-    if (index >= 0) {
-      this.state.cheques[index] = cheque;
-    } else {
-      this.state.cheques.unshift(cheque);
-    }
-    this.notify();
-  }
-
-  public static async saveCustomer(customer: Customer): Promise<void> {
-    try {
-      const res = await fetch('/api/customers', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(customer)
-      });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success) {
-          await this.fetchLatest();
-          return;
-        }
-      }
-    } catch (e) {}
-
-    const index = this.state.customers.findIndex(c => c.id === customer.id);
-    if (index >= 0) {
-      this.state.customers[index] = customer;
-    } else {
-      this.state.customers.unshift(customer);
-    }
-    this.notify();
-  }
-
-  public static async deleteCustomer(id: string): Promise<void> {
-    try {
-      const res = await fetch(`/api/customers/${id}`, { method: 'DELETE' });
-      if (res.ok) {
-        await this.fetchLatest();
-        return;
-      }
-    } catch (e) {}
-
-    this.state.customers = this.state.customers.filter(c => c.id !== id);
-    this.notify();
-  }
-
-  public static async saveSupplier(supplier: Supplier): Promise<void> {
-    const index = this.state.suppliers.findIndex(s => s.id === supplier.id);
-    if (index >= 0) {
-      this.state.suppliers[index] = supplier;
-    } else {
-      this.state.suppliers.unshift(supplier);
-    }
-    this.notify();
-  }
-
-  public static async updateStoreInfo(info: Partial<AppState['storeInfo']>): Promise<void> {
-    this.state.storeInfo = { ...this.state.storeInfo, ...info };
-    this.notify();
-    try {
-      await fetch('/api/store-info', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(info)
-      });
-    } catch (e) {
-      console.warn('Failed to persist store info on server, updated locally.', e);
-    }
-  }
-
-  public static async replaceProducts(products: Product[]): Promise<void> {
-    this.state.products = products;
-    this.notify();
-    try {
-      await fetch('/api/products/replace', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ products })
-      });
-    } catch (e) {
-      console.warn('Failed to persist replaced products on server, updated locally.', e);
-    }
+    return json.data;
   }
 
   public static async resetDemo(): Promise<void> {
-    try {
-      const res = await fetch('/api/reset-demo', { method: 'POST' });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success) {
-          this.state = json.data;
-          this.notify();
-          return;
-        }
-      }
-    } catch (e) {}
-    this.state = JSON.parse(JSON.stringify(initialAppData));
+    const json = await this.request<{ success: boolean; data: AppState }>('/api/reset-demo', {
+      method: 'POST'
+    });
+    this.state = json.data;
     this.notify();
   }
 
-  public static async saveUser(user: SystemUser): Promise<{ success: boolean; error?: string }> {
+  public static async saveUser(user: Partial<SystemUser>): Promise<{ success: boolean; error?: string }> {
     try {
-      const res = await fetch('/api/users', {
+      const json = await this.request<{ success: boolean; data: SystemUser[] }>('/api/users', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(user)
       });
-      const json = await res.json();
-      if (res.ok && json.success) {
-        this.state.users = json.data;
-        this.notify();
-        return { success: true };
-      }
-      return { success: false, error: json.error || 'Error al guardar el usuario' };
-    } catch (e) {
-      const index = this.state.users.findIndex(u => u.id === user.id);
-      if (index >= 0) {
-        this.state.users[index] = user;
-      } else {
-        this.state.users.unshift(user);
-      }
+      this.state = { ...this.state, users: json.data };
       this.notify();
       return { success: true };
+    } catch (e: any) {
+      return { success: false, error: e?.message || 'Error al guardar el usuario.' };
     }
   }
 
   public static async deleteUser(id: string): Promise<{ success: boolean; error?: string }> {
     try {
-      const res = await fetch(`/api/users/${id}`, { method: 'DELETE' });
-      const json = await res.json();
-      if (res.ok && json.success) {
-        this.state.users = json.data;
-        this.notify();
-        return { success: true };
-      }
-      return { success: false, error: json.error || 'Error al eliminar el usuario' };
-    } catch (e) {
-      this.state.users = this.state.users.filter(u => u.id !== id);
+      const json = await this.request<{ success: boolean; data: SystemUser[] }>(
+        `/api/users/${encodeURIComponent(id)}`,
+        { method: 'DELETE' }
+      );
+      this.state = { ...this.state, users: json.data };
       this.notify();
       return { success: true };
+    } catch (e: any) {
+      return { success: false, error: e?.message || 'Error al eliminar el usuario.' };
     }
   }
 }

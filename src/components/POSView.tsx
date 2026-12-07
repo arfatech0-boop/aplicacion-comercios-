@@ -18,6 +18,7 @@ import {
 import { AppState, Product, Customer, PaymentMethod, SaleItem, Sale, InvoiceType, TaxCondition } from '../types';
 import { DataService } from '../services/dataService';
 import { generateSaleInvoicePDF, generateThermalTicketPDF } from '../utils/pdfGenerator';
+import { formatPaymentMethod, roundCurrency } from '../utils/formatters';
 
 interface POSViewProps {
   appState: AppState;
@@ -28,12 +29,17 @@ export const POSView: React.FC<POSViewProps> = ({ appState, onOpenCardRates }) =
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [cart, setCart] = useState<SaleItem[]>([]);
-  const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
+  const [qtyDrafts, setQtyDrafts] = useState<Record<string, string>>({});
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
+  const selectedCustomer = selectedCustomerId
+    ? appState.customers.find(c => c.id === selectedCustomerId) || null
+    : null;
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
   const [discountAmount, setDiscountAmount] = useState<number>(0);
   const [amountPaidCash, setAmountPaidCash] = useState<number | ''>('');
   const [saleNotes, setSaleNotes] = useState('');
   const [lastCompletedSale, setLastCompletedSale] = useState<Sale | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Mixed Payment Breakdown State
   const [mixedCash, setMixedCash] = useState<number | ''>('');
@@ -115,22 +121,33 @@ export const POSView: React.FC<POSViewProps> = ({ appState, onOpenCardRates }) =
     setCart(prevCart => {
       const existing = prevCart.find(item => item.productId === product.id);
       if (existing) {
+        const nextQty = roundCurrency(existing.quantity + 1);
+        if (nextQty > product.stock) {
+          alert(`Stock insuficiente para "${product.name}". Disponible: ${product.stock} ${product.unit}.`);
+          return prevCart;
+        }
         return prevCart.map(item =>
           item.productId === product.id
-            ? { ...item, quantity: item.quantity + 1, subtotal: (item.quantity + 1) * item.unitPrice }
+            ? { ...item, quantity: nextQty, subtotal: roundCurrency(nextQty * item.unitPrice) }
             : item
         );
       } else {
+        if (product.stock <= 0) {
+          alert(`El producto "${product.name}" no tiene stock disponible.`);
+          return prevCart;
+        }
+        const initialQty = product.stock < 1 ? product.stock : 1;
         return [
           ...prevCart,
           {
             productId: product.id,
             code: product.code,
             productName: product.name,
-            quantity: 1,
+            quantity: initialQty,
             unitPrice: product.salePrice,
             costPrice: product.costPrice,
-            subtotal: product.salePrice
+            subtotal: roundCurrency(initialQty * product.salePrice),
+            unit: product.unit
           }
         ];
       }
@@ -195,13 +212,18 @@ export const POSView: React.FC<POSViewProps> = ({ appState, onOpenCardRates }) =
   };
 
   const updateQuantity = (productId: string, delta: number) => {
+    const product = appState.products.find(p => p.id === productId);
     setCart(prev =>
       prev
         .map(item => {
           if (item.productId === productId) {
-            const newQty = item.quantity + delta;
+            const newQty = roundCurrency(item.quantity + delta);
+            if (delta > 0 && product && newQty > product.stock) {
+              alert(`Stock máximo alcanzado para "${product.name}" (${product.stock} ${product.unit}).`);
+              return item;
+            }
             return newQty > 0
-              ? { ...item, quantity: newQty, subtotal: newQty * item.unitPrice }
+              ? { ...item, quantity: newQty, subtotal: roundCurrency(newQty * item.unitPrice) }
               : null;
           }
           return item;
@@ -210,35 +232,59 @@ export const POSView: React.FC<POSViewProps> = ({ appState, onOpenCardRates }) =
     );
   };
 
+  const setItemQuantity = (productId: string, rawQty: number) => {
+    const product = appState.products.find(p => p.id === productId);
+    const qty = roundCurrency(rawQty);
+    if (!Number.isFinite(qty) || qty <= 0) return;
+    if (product && qty > product.stock) {
+      alert(`Stock máximo alcanzado para "${product.name}" (${product.stock} ${product.unit}).`);
+      return;
+    }
+    setCart(prev =>
+      prev.map(item =>
+        item.productId === productId
+          ? { ...item, quantity: qty, subtotal: roundCurrency(qty * item.unitPrice) }
+          : item
+      )
+    );
+  };
+
   const removeFromCart = (productId: string) => {
     setCart(prev => prev.filter(item => item.productId !== productId));
   };
 
-  const cartSubtotal = cart.reduce((acc, item) => acc + item.subtotal, 0);
-  const cardSurchargeAmount = paymentMethod === 'card'
-    ? Math.round((cartSubtotal * (cardSurchargePercent || 0)) / 100)
-    : 0;
+  const cartSubtotal = roundCurrency(cart.reduce((acc, item) => acc + item.subtotal, 0));
+  const baseTotal = roundCurrency(Math.max(0, cartSubtotal - discountAmount));
+  const cardSurchargeAmount =
+    paymentMethod === 'card'
+      ? Math.round((cartSubtotal * (cardSurchargePercent || 0)) / 100)
+      : paymentMethod === 'mixed' && Number(mixedCard) > 0
+      ? Math.round((Number(mixedCard) * (cardSurchargePercent || 0)) / 100)
+      : 0;
 
-  const totalAmount = Math.max(0, cartSubtotal - discountAmount + cardSurchargeAmount);
+  const totalAmount = roundCurrency(baseTotal + cardSurchargeAmount);
 
-  const changeDue = typeof amountPaidCash === 'number' && amountPaidCash > totalAmount
-    ? amountPaidCash - totalAmount
-    : 0;
+  const changeDue =
+    typeof amountPaidCash === 'number' && amountPaidCash > totalAmount
+      ? roundCurrency(amountPaidCash - totalAmount)
+      : 0;
 
   const handleCompleteSale = async () => {
-    if (cart.length === 0) return;
+    if (cart.length === 0 || isSubmitting) return;
 
     let paymentsBreakdown: { method: PaymentMethod; amount: number }[] | undefined = undefined;
 
     if (paymentMethod === 'mixed') {
-      const cashAmt = Number(mixedCash) || 0;
-      const cardAmt = Number(mixedCard) || 0;
-      const transferAmt = Number(mixedTransfer) || 0;
-      const ccAmt = Number(mixedCurrentAccount) || 0;
-      const totalParts = cashAmt + cardAmt + transferAmt + ccAmt;
+      const cashAmt = roundCurrency(Number(mixedCash) || 0);
+      const cardBaseAmt = roundCurrency(Number(mixedCard) || 0);
+      const transferAmt = roundCurrency(Number(mixedTransfer) || 0);
+      const ccAmt = roundCurrency(Number(mixedCurrentAccount) || 0);
+      const basePartsSum = roundCurrency(cashAmt + cardBaseAmt + transferAmt + ccAmt);
 
-      if (Math.abs(totalParts - totalAmount) > 0.01) {
-        alert(`¡Atención! La suma de las partes ($${totalParts.toLocaleString('es-AR')}) no coincide con el total a cobrar ($${totalAmount.toLocaleString('es-AR')}). Revisa los montos asignados.`);
+      if (Math.abs(basePartsSum - baseTotal) > 0.05) {
+        alert(
+          `¡Atención! La suma de los importes base ($${basePartsSum.toLocaleString('es-AR')}) no coincide con el subtotal a cubrir ($${baseTotal.toLocaleString('es-AR')}). El recargo de tarjeta ($${cardSurchargeAmount.toLocaleString('es-AR')}) se suma automáticamente al cupón de tarjeta.`
+        );
         return;
       }
 
@@ -249,7 +295,7 @@ export const POSView: React.FC<POSViewProps> = ({ appState, onOpenCardRates }) =
 
       paymentsBreakdown = [
         { method: 'cash' as PaymentMethod, amount: cashAmt },
-        { method: 'card' as PaymentMethod, amount: cardAmt },
+        { method: 'card' as PaymentMethod, amount: roundCurrency(cardBaseAmt + cardSurchargeAmount) },
         { method: 'transfer' as PaymentMethod, amount: transferAmt },
         { method: 'current_account' as PaymentMethod, amount: ccAmt }
       ].filter(p => p.amount > 0);
@@ -281,53 +327,50 @@ export const POSView: React.FC<POSViewProps> = ({ appState, onOpenCardRates }) =
       }
     }
 
-    const nextInvoiceNum = `FC-${appState.storeInfo.invoicePrefix}-${(appState.sales.length + 1052).toString().padStart(8, '0')}`;
-    const generatedCae = `743${Math.floor(10000000000 + Math.random() * 90000000000)}`;
-    const caeDueDate = new Date(Date.now() + 10 * 86400000).toLocaleDateString('es-AR');
-
     const cuitOrDni = selectedCustomer?.dniCuit || customCuitDni || '20-00000000-0';
     const taxCond: TaxCondition = selectedInvoiceType === 'FACTURA_A' ? 'Responsable Inscripto' : 'Consumidor Final / General';
+    const cardSurchargeVal = cardSurchargeAmount;
 
-    const cardSurchargeVal = (paymentMethod === 'card' || (paymentsBreakdown && paymentsBreakdown.some(p => p.method === 'card'))) ? cardSurchargeAmount : 0;
+    setIsSubmitting(true);
+    try {
+      const completedSale = await DataService.processSale({
+        invoiceType: selectedInvoiceType,
+        customerCuitDni: cuitOrDni,
+        customerTaxCondition: taxCond,
+        customerId: selectedCustomer?.id,
+        customerName: selectedCustomer?.name || (selectedInvoiceType === 'FACTURA_A' ? 'Cliente Resp. Inscripto' : 'Consumidor Final'),
+        items: [...cart],
+        subtotal: cartSubtotal,
+        discount: discountAmount,
+        surcharge: cardSurchargeVal,
+        cardSurchargePercent: paymentMethod === 'card' || (paymentMethod === 'mixed' && Number(mixedCard) > 0) ? cardSurchargePercent : 0,
+        cardBankName: paymentMethod === 'card' || (paymentMethod === 'mixed' && Number(mixedCard) > 0) ? selectedBankName : undefined,
+        totalAmount,
+        paymentMethod,
+        paymentsBreakdown,
+        notes: saleNotes,
+        status: 'completed'
+      });
 
-    const newSale: Sale = {
-      id: `sale-${Date.now()}`,
-      invoiceNumber: nextInvoiceNum,
-      invoiceType: selectedInvoiceType,
-      cae: generatedCae,
-      caeDueDate,
-      customerCuitDni: cuitOrDni,
-      customerTaxCondition: taxCond,
-      date: new Date().toISOString(),
-      customerId: selectedCustomer?.id,
-      customerName: selectedCustomer?.name || (selectedInvoiceType === 'FACTURA_A' ? 'Cliente Resp. Inscripto' : 'Consumidor Final'),
-      items: [...cart],
-      subtotal: cartSubtotal,
-      discount: discountAmount,
-      surcharge: cardSurchargeVal,
-      cardBankName: paymentMethod === 'card' ? selectedBankName : undefined,
-      totalAmount,
-      paymentMethod,
-      paymentsBreakdown,
-      notes: saleNotes,
-      status: 'completed'
-    };
+      setLastCompletedSale(completedSale);
 
-    await DataService.processSale(newSale);
-    setLastCompletedSale(newSale);
-
-    // Reset Form
-    setCart([]);
-    setDiscountAmount(0);
-    setAmountPaidCash('');
-    setMixedCash('');
-    setMixedCard('');
-    setMixedTransfer('');
-    setMixedCurrentAccount('');
-    setSaleNotes('');
-    setCustomCuitDni('');
-    setIsManualInvoiceType(false);
-    setCardSurchargePercent(appState.storeInfo.cardSurchargePercent || 10);
+      // Reset Form
+      setCart([]);
+      setDiscountAmount(0);
+      setAmountPaidCash('');
+      setMixedCash('');
+      setMixedCard('');
+      setMixedTransfer('');
+      setMixedCurrentAccount('');
+      setSaleNotes('');
+      setCustomCuitDni('');
+      setIsManualInvoiceType(false);
+      setCardSurchargePercent(appState.storeInfo.cardSurchargePercent || 10);
+    } catch (err: any) {
+      alert(err?.message || 'Error al registrar la venta en el servidor. Intente nuevamente.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -377,6 +420,36 @@ export const POSView: React.FC<POSViewProps> = ({ appState, onOpenCardRates }) =
                 </span>
               )}
             </div>
+
+            {categories.length > 0 && (
+              <div className="flex items-center gap-1.5 flex-wrap pt-1 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setSelectedCategory('ALL')}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-bold transition-colors ${
+                    selectedCategory === 'ALL'
+                      ? 'bg-indigo-600 text-white shadow-2xs'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  Todas
+                </button>
+                {categories.map(cat => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setSelectedCategory(cat)}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-bold transition-colors ${
+                      selectedCategory === cat
+                        ? 'bg-indigo-600 text-white shadow-2xs'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Product Grid */}
@@ -506,11 +579,7 @@ export const POSView: React.FC<POSViewProps> = ({ appState, onOpenCardRates }) =
                 value={selectedCustomer?.id || 'FINAL'}
                 onChange={e => {
                   const val = e.target.value;
-                  if (val === 'FINAL') setSelectedCustomer(null);
-                  else {
-                    const found = appState.customers.find(c => c.id === val);
-                    setSelectedCustomer(found || null);
-                  }
+                  setSelectedCustomerId(val === 'FINAL' ? null : val);
                 }}
                 className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-800 font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500"
               >
@@ -553,7 +622,29 @@ export const POSView: React.FC<POSViewProps> = ({ appState, onOpenCardRates }) =
                           >
                             <Minus className="w-3 h-3" />
                           </button>
-                          <span className="font-extrabold px-2 text-center text-slate-900 text-xs">{item.quantity}</span>
+                          <input
+                            type="number"
+                            min="0.01"
+                            step={['kg', 'lt', 'mt', 'm2', 'hs'].includes(item.unit || 'un') ? '0.25' : '1'}
+                            value={qtyDrafts[item.productId] !== undefined ? qtyDrafts[item.productId] : String(item.quantity)}
+                            onChange={e => {
+                              const raw = e.target.value;
+                              setQtyDrafts(prev => ({ ...prev, [item.productId]: raw }));
+                              const parsed = Number(raw);
+                              if (raw !== '' && Number.isFinite(parsed) && parsed > 0) {
+                                setItemQuantity(item.productId, parsed);
+                              }
+                            }}
+                            onBlur={() => {
+                              setQtyDrafts(prev => {
+                                const next = { ...prev };
+                                delete next[item.productId];
+                                return next;
+                              });
+                            }}
+                            className="w-14 font-extrabold px-1 text-center text-slate-900 text-xs focus:outline-none bg-transparent"
+                            title={`Cantidad (${item.unit || 'un'})`}
+                          />
                           <button
                             onClick={() => updateQuantity(item.productId, 1)}
                             className="p-1 text-slate-600 hover:bg-slate-100 transition-colors"
@@ -676,7 +767,7 @@ export const POSView: React.FC<POSViewProps> = ({ appState, onOpenCardRates }) =
               <div className="bg-amber-50/80 border border-amber-200 rounded-xl p-3 space-y-2.5 text-xs">
                 <div className="flex items-center justify-between font-bold text-amber-950">
                   <span>Desglose de Cobro Combinado / Mixto</span>
-                  <span className="text-[10px] text-amber-800 font-mono">Total a cubrir: ${totalAmount.toLocaleString('es-AR')}</span>
+                  <span className="text-[10px] text-amber-800 font-mono">Base a cubrir: ${baseTotal.toLocaleString('es-AR')}</span>
                 </div>
 
                 <div className="grid grid-cols-2 gap-2">
@@ -731,25 +822,36 @@ export const POSView: React.FC<POSViewProps> = ({ appState, onOpenCardRates }) =
                 </div>
 
                 {(() => {
-                  const currentSum = (Number(mixedCash) || 0) + (Number(mixedCard) || 0) + (Number(mixedTransfer) || 0) + (Number(mixedCurrentAccount) || 0);
-                  const diff = totalAmount - currentSum;
+                  const currentBaseSum = roundCurrency(
+                    (Number(mixedCash) || 0) + (Number(mixedCard) || 0) + (Number(mixedTransfer) || 0) + (Number(mixedCurrentAccount) || 0)
+                  );
+                  const diff = roundCurrency(baseTotal - currentBaseSum);
+                  const cardTotalWithSurcharge = roundCurrency((Number(mixedCard) || 0) + cardSurchargeAmount);
                   return (
-                    <div className="flex justify-between items-center pt-2 border-t border-amber-200 text-[11px]">
-                      <span className="font-bold text-slate-800">
-                        Suma ingresada: <strong className="text-amber-900">${currentSum.toLocaleString('es-AR')}</strong>
-                      </span>
-                      {Math.abs(diff) < 0.01 ? (
-                        <span className="text-emerald-700 font-extrabold bg-emerald-100 px-2 py-0.5 rounded border border-emerald-300">
-                          ✓ Monto Cubierto Totalmente
+                    <div className="space-y-1.5 pt-2 border-t border-amber-200 text-[11px]">
+                      <div className="flex justify-between items-center">
+                        <span className="font-bold text-slate-800">
+                          Suma base ingresada: <strong className="text-amber-900">${currentBaseSum.toLocaleString('es-AR')}</strong>
                         </span>
-                      ) : diff > 0 ? (
-                        <span className="text-amber-800 font-bold bg-amber-100 px-2 py-0.5 rounded">
-                          Falta asignar: ${diff.toLocaleString('es-AR')}
-                        </span>
-                      ) : (
-                        <span className="text-red-700 font-bold bg-red-100 px-2 py-0.5 rounded">
-                          Exceso de asignación: ${Math.abs(diff).toLocaleString('es-AR')}
-                        </span>
+                        {Math.abs(diff) < 0.05 ? (
+                          <span className="text-emerald-700 font-extrabold bg-emerald-100 px-2 py-0.5 rounded border border-emerald-300">
+                            ✓ Monto Cubierto Totalmente
+                          </span>
+                        ) : diff > 0 ? (
+                          <span className="text-amber-800 font-bold bg-amber-100 px-2 py-0.5 rounded">
+                            Falta asignar: ${diff.toLocaleString('es-AR')}
+                          </span>
+                        ) : (
+                          <span className="text-red-700 font-bold bg-red-100 px-2 py-0.5 rounded">
+                            Exceso de asignación: ${Math.abs(diff).toLocaleString('es-AR')}
+                          </span>
+                        )}
+                      </div>
+                      {Number(mixedCard) > 0 && cardSurchargeAmount > 0 && (
+                        <div className="text-[10px] font-bold text-indigo-800 bg-indigo-50 px-2 py-1 rounded border border-indigo-200">
+                          A cobrar en Posnet (Base ${(Number(mixedCard) || 0).toLocaleString('es-AR')} + Recargo {cardSurchargePercent}% ${cardSurchargeAmount.toLocaleString('es-AR')}):{' '}
+                          <strong>${cardTotalWithSurcharge.toLocaleString('es-AR')}</strong>
+                        </div>
                       )}
                     </div>
                   );
@@ -757,8 +859,8 @@ export const POSView: React.FC<POSViewProps> = ({ appState, onOpenCardRates }) =
               </div>
             )}
 
-            {/* Configuración de Recargo por Tarjeta y Banco */}
-            {paymentMethod === 'card' && (
+            {/* Configuración de Recargo por Tarjeta y Banco (visible en Tarjeta Y en Cobro Mixto con Tarjeta — RT-07) */}
+            {(paymentMethod === 'card' || (paymentMethod === 'mixed' && Number(mixedCard) > 0)) && (
               <div className="bg-indigo-50/80 border border-indigo-200 rounded-xl p-3 space-y-2.5">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center space-x-1.5 font-extrabold text-xs text-indigo-950">
@@ -859,10 +961,19 @@ export const POSView: React.FC<POSViewProps> = ({ appState, onOpenCardRates }) =
                 {/* Surcharge Live Calculation Breakdown */}
                 <div className="bg-white p-2 rounded-lg border border-indigo-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-1 text-xs">
                   <span className="text-slate-600">
-                    Subtotal: <strong className="text-slate-900">${cartSubtotal.toLocaleString('es-AR')}</strong> + Recargo Tarjeta: <strong className="text-amber-800 font-bold">+${cardSurchargeAmount.toLocaleString('es-AR')}</strong>
+                    {paymentMethod === 'mixed' ? 'Base Tarjeta:' : 'Subtotal:'}{' '}
+                    <strong className="text-slate-900">
+                      ${(paymentMethod === 'mixed' ? Number(mixedCard) || 0 : cartSubtotal).toLocaleString('es-AR')}
+                    </strong>{' '}
+                    + Recargo Tarjeta:{' '}
+                    <strong className="text-amber-800 font-bold">+${cardSurchargeAmount.toLocaleString('es-AR')}</strong>
                   </span>
                   <span className="text-indigo-900 font-black text-xs bg-indigo-50 px-2 py-0.5 rounded border border-indigo-100">
-                    Total a Cobrar en Posnet: ${(cartSubtotal + cardSurchargeAmount - discountAmount).toLocaleString('es-AR')}
+                    Total a Cobrar en Posnet: $
+                    {(paymentMethod === 'mixed'
+                      ? roundCurrency((Number(mixedCard) || 0) + cardSurchargeAmount)
+                      : totalAmount
+                    ).toLocaleString('es-AR')}
                   </span>
                 </div>
               </div>
@@ -909,7 +1020,7 @@ export const POSView: React.FC<POSViewProps> = ({ appState, onOpenCardRates }) =
                   <span>-${discountAmount.toLocaleString('es-AR')}</span>
                 </div>
               )}
-              {cardSurchargeAmount > 0 && paymentMethod === 'card' && (
+              {cardSurchargeAmount > 0 && (
                 <div className="flex justify-between text-xs text-amber-300 font-bold">
                   <span>Recargo Tarjeta ({cardSurchargePercent}%):</span>
                   <span>+${cardSurchargeAmount.toLocaleString('es-AR')}</span>
@@ -929,16 +1040,16 @@ export const POSView: React.FC<POSViewProps> = ({ appState, onOpenCardRates }) =
 
             {/* Complete Sale Button */}
             <button
-              disabled={cart.length === 0}
+              disabled={cart.length === 0 || isSubmitting}
               onClick={handleCompleteSale}
               className={`w-full py-3.5 rounded-2xl font-black text-xs sm:text-sm uppercase tracking-wider shadow-lg transition-all flex items-center justify-center space-x-2 ${
-                cart.length > 0
+                cart.length > 0 && !isSubmitting
                   ? 'bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 text-white shadow-emerald-600/30 active:scale-[0.99]'
                   : 'bg-slate-200 text-slate-400 cursor-not-allowed'
               }`}
             >
               <CheckCircle className="w-5 h-5" />
-              <span>FINALIZAR VENTA Y EMITIR COMPROBANTE</span>
+              <span>{isSubmitting ? 'PROCESANDO VENTA...' : 'FINALIZAR VENTA Y EMITIR COMPROBANTE'}</span>
             </button>
           </div>
         </div>
@@ -968,13 +1079,19 @@ export const POSView: React.FC<POSViewProps> = ({ appState, onOpenCardRates }) =
                 <span className="font-mono text-slate-900">{lastCompletedSale.customerCuitDni || '-'}</span>
               </div>
               <div className="flex justify-between text-slate-600">
-                <span>CAE Autorizado:</span>
-                <span className="font-mono text-emerald-700 font-bold">{lastCompletedSale.cae || '74310293847212'}</span>
+                <span>Estado Fiscal:</span>
+                {lastCompletedSale.isFiscalAuthorized && lastCompletedSale.cae ? (
+                  <span className="font-mono text-emerald-700 font-bold">CAE {lastCompletedSale.cae}</span>
+                ) : (
+                  <span className="font-semibold text-amber-700">Sin CAE (Proforma / Control Interno)</span>
+                )}
               </div>
               <div className="flex justify-between text-slate-600">
                 <span>Forma de Pago:</span>
-                <span className="font-semibold capitalize text-slate-900">
-                  {lastCompletedSale.paymentMethod === 'card' ? `Tarjeta (${lastCompletedSale.cardBankName || 'Crédito/Débito'})` : lastCompletedSale.paymentMethod}
+                <span className="font-semibold text-slate-900">
+                  {lastCompletedSale.paymentMethod === 'card'
+                    ? `Tarjeta (${lastCompletedSale.cardBankName || 'Crédito/Débito'})`
+                    : formatPaymentMethod(lastCompletedSale.paymentMethod)}
                 </span>
               </div>
               {lastCompletedSale.surcharge && lastCompletedSale.surcharge > 0 ? (
@@ -995,7 +1112,11 @@ export const POSView: React.FC<POSViewProps> = ({ appState, onOpenCardRates }) =
                 className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs flex items-center justify-center space-x-2 shadow-md transition-colors"
               >
                 <Printer className="w-4 h-4" />
-                <span>Descargar Factura Oficial AFIP (PDF A4)</span>
+                <span>
+                  {lastCompletedSale.isFiscalAuthorized
+                    ? 'Descargar Factura Fiscal (PDF A4)'
+                    : 'Descargar Comprobante / Proforma (PDF A4)'}
+                </span>
               </button>
 
               <button

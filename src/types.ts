@@ -2,7 +2,7 @@ export type ProductUnit = 'un' | 'kg' | 'lt' | 'mt' | 'm2' | 'caja' | 'pack' | '
 
 export type TaxCondition = 'Responsable Inscripto' | 'Monotributo' | 'Exento' | 'Consumidor Final / General';
 
-export type BusinessRubro = 
+export type BusinessRubro =
   | 'Supermercado / Almacén'
   | 'Ferretería / Corralón'
   | 'Indumentaria / Calzado'
@@ -14,6 +14,7 @@ export type BusinessRubro =
 
 export interface Product {
   id: string;
+  storeId?: string;
   code: string; // Barcode or SKU
   name: string;
   category: string;
@@ -27,21 +28,27 @@ export interface Product {
   color?: string; // Color / Variante
   brand?: string; // Marca / Fabricante
   description?: string;
+  archived?: boolean;
+  deletedAt?: string;
   updatedAt: string;
 }
 
 export interface Supplier {
   id: string;
+  storeId?: string;
   name: string;
   cuit: string;
   phone: string;
   email: string;
   contact: string;
   notes?: string;
+  archived?: boolean;
+  deletedAt?: string;
 }
 
 export interface GlobalPriceIncreaseLog {
   id: string;
+  storeId?: string;
   supplierId: string;
   supplierName: string;
   categoryFilter?: string;
@@ -51,10 +58,13 @@ export interface GlobalPriceIncreaseLog {
   recalculateMargin: boolean;
   affectedProductsCount: number;
   date: string;
+  createdByUserId?: string;
+  createdByUserName?: string;
 }
 
 export interface Customer {
   id: string;
+  storeId?: string;
   name: string;
   dniCuit: string;
   phone: string;
@@ -63,13 +73,16 @@ export interface Customer {
   creditLimit: number;
   currentBalance: number; // Positive = owes money, Negative = credit in favor
   notes?: string;
+  archived?: boolean;
+  deletedAt?: string;
   updatedAt: string;
 }
 
-export type CustomerTransactionType = 'sale' | 'payment' | 'adjustment' | 'withdrawal_billing';
+export type CustomerTransactionType = 'sale' | 'payment' | 'adjustment' | 'withdrawal_billing' | 'cancellation';
 
 export interface CustomerTransaction {
   id: string;
+  storeId?: string;
   customerId: string;
   type: CustomerTransactionType;
   amount: number;
@@ -79,6 +92,9 @@ export interface CustomerTransaction {
   saleId?: string;
   withdrawalId?: string;
   receiptNumber?: string;
+  paymentMethod?: PaymentMethod | string;
+  createdByUserId?: string;
+  createdByUserName?: string;
 }
 
 export type WithdrawalStatus = 'pending' | 'billed' | 'returned';
@@ -90,10 +106,12 @@ export interface WithdrawalItem {
   quantity: number;
   unitPrice: number;
   totalPrice: number;
+  unit?: ProductUnit;
 }
 
 export interface CustomerWithdrawal {
   id: string;
+  storeId?: string;
   withdrawalNumber: string;
   customerId: string;
   customerName: string;
@@ -101,8 +119,11 @@ export interface CustomerWithdrawal {
   items: WithdrawalItem[];
   totalAmount: number;
   status: WithdrawalStatus;
+  billedSaleId?: string;
   notes?: string;
   authorizedBy?: string;
+  createdByUserId?: string;
+  createdByUserName?: string;
 }
 
 export type PaymentMethod = 'cash' | 'card' | 'transfer' | 'cheque' | 'current_account' | 'mixed';
@@ -117,14 +138,17 @@ export interface SaleItem {
   unitPrice: number;
   costPrice: number;
   subtotal: number;
+  unit?: ProductUnit;
 }
 
 export interface Sale {
   id: string;
+  storeId?: string;
   invoiceNumber: string; // e.g., FC-0001-00001234
   invoiceType?: InvoiceType;
   cae?: string;
   caeDueDate?: string;
+  isFiscalAuthorized?: boolean;
   customerCuitDni?: string;
   customerTaxCondition?: TaxCondition;
   date: string;
@@ -140,12 +164,19 @@ export interface Sale {
   paymentsBreakdown?: { method: PaymentMethod; amount: number }[];
   notes?: string;
   status: 'completed' | 'cancelled';
+  cancelledAt?: string;
+  cancelledBy?: string;
+  cancellationReason?: string;
+  linkedChequeId?: string;
+  createdByUserId?: string;
+  createdByUserName?: string;
 }
 
 export type ChequeStatus = 'pending' | 'in_wallet' | 'deposited' | 'cashed' | 'endorsed' | 'rejected';
 
 export interface Cheque {
   id: string;
+  storeId?: string;
   number: string;
   bank: string;
   issuerName: string;
@@ -157,6 +188,8 @@ export interface Cheque {
   dueDate: string;
   status: ChequeStatus;
   notes?: string;
+  createdByUserId?: string;
+  createdByUserName?: string;
 }
 
 export interface CashMovement {
@@ -164,13 +197,16 @@ export interface CashMovement {
   type: 'in' | 'out';
   amount: number;
   description: string;
-  category: 'sale' | 'customer_payment' | 'supplier_payment' | 'expense' | 'withdrawal' | 'other';
+  category: 'sale' | 'customer_payment' | 'supplier_payment' | 'expense' | 'withdrawal' | 'cheque' | 'cancellation' | 'other';
   date: string;
   paymentMethod: PaymentMethod;
+  createdByUserId?: string;
+  createdByUserName?: string;
 }
 
 export interface CashRegister {
   id: string;
+  storeId?: string;
   openDate: string;
   closeDate?: string;
   initialAmount: number;
@@ -183,18 +219,23 @@ export interface CashRegister {
   status: 'open' | 'closed';
   movements: CashMovement[];
   notes?: string;
+  openedByUserId?: string;
+  closedByUserId?: string;
 }
 
 export interface StockMovement {
   id: string;
+  storeId?: string;
   productId: string;
   productName: string;
-  type: 'in' | 'out' | 'adjust' | 'sale' | 'withdrawal';
+  type: 'in' | 'out' | 'adjust' | 'sale' | 'withdrawal' | 'return' | 'cancellation';
   quantity: number;
   previousStock: number;
   newStock: number;
   date: string;
   reason: string;
+  createdByUserId?: string;
+  createdByUserName?: string;
 }
 
 export interface CardInterestPlan {
@@ -205,6 +246,7 @@ export interface CardInterestPlan {
 }
 
 export interface StoreInfo {
+  storeId?: string;
   name: string;
   cuit: string;
   taxCondition: TaxCondition;
@@ -238,13 +280,25 @@ export interface StoreAccount {
   createdAt: string;
 }
 
+export interface PublicStoreOption {
+  id: string;
+  name: string;
+  businessType: BusinessRubro;
+  active: boolean;
+}
+
+export interface StoreCounters {
+  invoiceSeq: number;
+  withdrawalSeq: number;
+}
+
 export type UserRole = 'admin' | 'cashier' | 'manager';
 
 export interface SystemUser {
   id: string;
-  storeId?: string;
+  storeId: string;
   username: string;
-  password: string;
+  password?: string; // Never sent back from backend in responses
   name: string;
   role: UserRole;
   active: boolean;
@@ -256,6 +310,8 @@ export interface AppState {
   currentStoreId?: string;
   currentUserId?: string;
   stores?: StoreAccount[];
+  storeInfos?: Record<string, StoreInfo>;
+  counters?: Record<string, StoreCounters>;
   storeInfo: StoreInfo;
   products: Product[];
   suppliers: Supplier[];

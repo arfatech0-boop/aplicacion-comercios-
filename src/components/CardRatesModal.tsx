@@ -1,7 +1,16 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { CreditCard, Plus, Trash2, Check, X, Percent, AlertCircle, Save } from 'lucide-react';
 import { StoreInfo, CardInterestPlan } from '../types';
 import { DataService } from '../services/dataService';
+
+const DEFAULT_PLANS: CardInterestPlan[] = [
+  { id: 'p1', name: 'Débito / 1 Pago (Sin Recargo)', surchargePercent: 0, description: 'Debito / QR sin recargo' },
+  { id: 'p2', name: 'Visa / Mastercard (1 Pago)', surchargePercent: 5, description: 'Crédito contado' },
+  { id: 'p3', name: 'Mercado Pago / QR', surchargePercent: 8, description: 'Tasa cobro digital' },
+  { id: 'p4', name: '3 Cuotas (Cuota Simple)', surchargePercent: 15, description: 'Plan nacional 3 pagos' },
+  { id: 'p5', name: '6 Cuotas Bancarias', surchargePercent: 28, description: 'Plan banco 6 pagos' },
+  { id: 'p6', name: '12 Cuotas Larga Duración', surchargePercent: 42, description: 'Plan banco 12 pagos' }
+];
 
 interface CardRatesModalProps {
   isOpen: boolean;
@@ -15,22 +24,22 @@ export const CardRatesModal: React.FC<CardRatesModalProps> = ({
   storeInfo
 }) => {
   const [plans, setPlans] = useState<CardInterestPlan[]>(
-    storeInfo.cardInterestPlans?.length
-      ? storeInfo.cardInterestPlans
-      : [
-          { id: 'p1', name: 'Débito / 1 Pago (Sin Recargo)', surchargePercent: 0, description: 'Debito / QR sin recargo' },
-          { id: 'p2', name: 'Visa / Mastercard (1 Pago)', surchargePercent: 5, description: 'Crédito contado' },
-          { id: 'p3', name: 'Mercado Pago / QR', surchargePercent: 8, description: 'Tasa cobro digital' },
-          { id: 'p4', name: '3 Cuotas (Cuota Simple)', surchargePercent: 15, description: 'Plan nacional 3 pagos' },
-          { id: 'p5', name: '6 Cuotas Bancarias', surchargePercent: 28, description: 'Plan banco 6 pagos' },
-          { id: 'p6', name: '12 Cuotas Larga Duración', surchargePercent: 42, description: 'Plan banco 12 pagos' },
-        ]
+    storeInfo.cardInterestPlans?.length ? storeInfo.cardInterestPlans : DEFAULT_PLANS
   );
 
   const [newName, setNewName] = useState('');
   const [newPercent, setNewPercent] = useState<number>(10);
   const [newDescription, setNewDescription] = useState('');
   const [isSaved, setIsSaved] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Sync plans whenever modal opens or active store changes
+  useEffect(() => {
+    if (isOpen) {
+      setPlans(storeInfo.cardInterestPlans?.length ? storeInfo.cardInterestPlans : DEFAULT_PLANS);
+      setIsSaved(false);
+    }
+  }, [isOpen, storeInfo]);
 
   if (!isOpen) return null;
 
@@ -61,18 +70,25 @@ export const CardRatesModal: React.FC<CardRatesModalProps> = ({
     );
   };
 
-  const handleSave = () => {
-    DataService.updateStoreInfo({
-      ...storeInfo,
-      cardInterestPlans: plans,
-      // Update default base card surcharge to first non-zero or default
-      cardSurchargePercent: plans.find(p => p.surchargePercent > 0)?.surchargePercent || storeInfo.cardSurchargePercent || 10
-    });
-    setIsSaved(true);
-    setTimeout(() => {
-      setIsSaved(false);
-      onClose();
-    }, 800);
+  const handleSave = async () => {
+    if (isSubmitting) return;
+    setIsSubmitting(true);
+    try {
+      await DataService.updateStoreInfo({
+        ...storeInfo,
+        cardInterestPlans: plans,
+        cardSurchargePercent: plans.find(p => p.surchargePercent > 0)?.surchargePercent || storeInfo.cardSurchargePercent || 10
+      });
+      setIsSaved(true);
+      setTimeout(() => {
+        setIsSaved(false);
+        onClose();
+      }, 800);
+    } catch (err: any) {
+      alert(err?.message || 'No se pudieron guardar los planes de tarjeta.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (

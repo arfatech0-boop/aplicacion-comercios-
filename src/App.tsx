@@ -1,23 +1,40 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState, useCallback } from 'react';
 import { AppState, SystemUser } from './types';
 import { DataService } from './services/dataService';
 import { Navbar, ActiveTab } from './components/Navbar';
 import { DashboardView } from './components/DashboardView';
-import { POSView } from './components/POSView';
-import { StockView } from './components/StockView';
-import { SuppliersView } from './components/SuppliersView';
-import { CurrentAccountsView } from './components/CurrentAccountsView';
-import { WithdrawalsView } from './components/WithdrawalsView';
-import { ChequesView } from './components/ChequesView';
-import { CashRegisterView } from './components/CashRegisterView';
-import { AdvancedSearchFilterView } from './components/AdvancedSearchFilterView';
-import { ReportsView } from './components/ReportsView';
-import { UserGuideView } from './components/UserGuideView';
-import { StoreSettingsModal } from './components/StoreSettingsModal';
-import { CardRatesModal } from './components/CardRatesModal';
 import { LoginView } from './components/LoginView';
-import { UserManagementModal } from './components/UserManagementModal';
-import { Search, Plus, AlertTriangle, ShieldCheck, User, Settings, Store, CreditCard, BookOpen, Users, LogOut, Key } from 'lucide-react';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { Search, Plus, AlertTriangle, Settings, BookOpen, Users, LogOut, WifiOff } from 'lucide-react';
+
+// Aggressive route-level code-splitting keeps initial JS bundle ultra-fast (<400KB)
+const POSView = lazy(() => import('./components/POSView').then(m => ({ default: m.POSView })));
+const StockView = lazy(() => import('./components/StockView').then(m => ({ default: m.StockView })));
+const SuppliersView = lazy(() => import('./components/SuppliersView').then(m => ({ default: m.SuppliersView })));
+const CurrentAccountsView = lazy(() =>
+  import('./components/CurrentAccountsView').then(m => ({ default: m.CurrentAccountsView }))
+);
+const WithdrawalsView = lazy(() => import('./components/WithdrawalsView').then(m => ({ default: m.WithdrawalsView })));
+const ChequesView = lazy(() => import('./components/ChequesView').then(m => ({ default: m.ChequesView })));
+const CashRegisterView = lazy(() =>
+  import('./components/CashRegisterView').then(m => ({ default: m.CashRegisterView }))
+);
+const AdvancedSearchFilterView = lazy(() =>
+  import('./components/AdvancedSearchFilterView').then(m => ({ default: m.AdvancedSearchFilterView }))
+);
+const ReportsView = lazy(() => import('./components/ReportsView').then(m => ({ default: m.ReportsView })));
+const UserGuideView = lazy(() => import('./components/UserGuideView').then(m => ({ default: m.UserGuideView })));
+const StoreSettingsModal = lazy(() =>
+  import('./components/StoreSettingsModal').then(m => ({ default: m.StoreSettingsModal }))
+);
+const CardRatesModal = lazy(() => import('./components/CardRatesModal').then(m => ({ default: m.CardRatesModal })));
+const UserManagementModal = lazy(() =>
+  import('./components/UserManagementModal').then(m => ({ default: m.UserManagementModal }))
+);
+
+const ViewFallback = () => (
+  <div className="p-8 text-center text-xs text-slate-500 font-semibold">Cargando módulo...</div>
+);
 
 export default function App() {
   const [appState, setAppState] = useState<AppState>(DataService.getState());
@@ -26,61 +43,92 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [cardRatesOpen, setCardRatesOpen] = useState(false);
   const [usersModalOpen, setUsersModalOpen] = useState(false);
-
-  // Active Authenticated User Session
-  const [currentUser, setCurrentUser] = useState<SystemUser | null>(() => {
-    try {
-      const saved = localStorage.getItem('gc_current_user');
-      return saved ? JSON.parse(saved) : null;
-    } catch (e) {
-      return null;
-    }
-  });
+  const [isVerifyingSession, setIsVerifyingSession] = useState<boolean>(true);
+  const [isRealtimeConnected, setIsRealtimeConnected] = useState<boolean>(false);
+  const [demoModeEnabled, setDemoModeEnabled] = useState<boolean>(false);
+  const [currentUser, setCurrentUser] = useState<SystemUser | null>(null);
 
   useEffect(() => {
-    // Initialize data service & real-time SSE listener
-    DataService.init();
+    DataService.fetchPublicConfig()
+      .then(cfg => setDemoModeEnabled(cfg.demoModeEnabled))
+      .catch(() => {});
+  }, []);
+
+  const handleLogout = useCallback(async () => {
+    setCurrentUser(null);
+    setActiveTab('dashboard');
+    setSettingsOpen(false);
+    setCardRatesOpen(false);
+    setUsersModalOpen(false);
+    await DataService.logout();
+  }, []);
+
+  // Verify HttpOnly session cookie with server on boot (zero token in localStorage!)
+  useEffect(() => {
+    let cancelled = false;
+    DataService.verifySession().then(verifiedUser => {
+      if (cancelled) return;
+      setCurrentUser(verifiedUser);
+      setIsVerifyingSession(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    return DataService.onAuthExpired(() => {
+      setCurrentUser(null);
+    });
+  }, []);
+
+  const currentUserId = currentUser?.id || '';
+  const currentStoreId = currentUser?.storeId || '';
+
+  useEffect(() => {
+    if (!currentUserId) {
+      DataService.disconnectSSE();
+      return;
+    }
+
+    DataService.init().catch(err => {
+      console.error('[App] Initial sync error:', err);
+    });
 
     const unsubscribe = DataService.subscribe(newState => {
       setAppState(newState);
-      // Synchronize currentUser state if updated
-      if (currentUser) {
-        const updated = newState.users?.find(u => u.id === currentUser.id);
-        if (updated) {
-          if (!updated.active) {
-            handleLogout();
-          } else {
-            setCurrentUser(updated);
-            localStorage.setItem('gc_current_user', JSON.stringify(updated));
-          }
+      setIsRealtimeConnected(DataService.isRealtimeConnected());
+
+      const updated = newState.users?.find(u => u.id === currentUserId);
+      if (updated) {
+        if (!updated.active) {
+          handleLogout();
+        } else {
+          setCurrentUser(prev => {
+            if (
+              prev &&
+              prev.name === updated.name &&
+              prev.role === updated.role &&
+              prev.username === updated.username &&
+              prev.active === updated.active
+            ) {
+              return prev;
+            }
+            return updated;
+          });
         }
       }
     });
 
-    return () => unsubscribe();
-  }, [currentUser]);
+    return () => {
+      unsubscribe();
+      DataService.disconnectSSE();
+    };
+  }, [currentUserId, currentStoreId, handleLogout]);
 
-  const handleLogin = (user: SystemUser, storeId: string) => {
+  const handleLogin = (user: SystemUser) => {
     setCurrentUser(user);
-    DataService.setCurrentSession(storeId, user.id);
-    localStorage.setItem('gc_current_user', JSON.stringify(user));
-  };
-
-  const handleCreateStore = (newStore: any, adminUser: SystemUser) => {
-    const updatedStores = [...(appState.stores || []), newStore];
-    const updatedUsers = [...(appState.users || []), adminUser];
-    setAppState(prev => ({
-      ...prev,
-      stores: updatedStores,
-      users: updatedUsers
-    }));
-    handleLogin(adminUser, newStore.id);
-  };
-
-  const handleLogout = () => {
-    setCurrentUser(null);
-    DataService.clearSession();
-    localStorage.removeItem('gc_current_user');
+    setActiveTab('dashboard');
   };
 
   const lowStockCount = appState.products.filter(p => p.stock <= p.minStock).length;
@@ -92,38 +140,40 @@ export default function App() {
     }
   };
 
-  if (!currentUser) {
+  if (isVerifyingSession) {
     return (
-      <LoginView 
-        appState={appState} 
-        onLogin={handleLogin}
-        onCreateStore={handleCreateStore}
-      />
+      <div className="min-h-screen bg-slate-950 text-slate-200 flex items-center justify-center text-sm font-semibold">
+        Verificando sesión segura...
+      </div>
     );
   }
 
+  if (!currentUser) {
+    return <LoginView onLogin={handleLogin} />;
+  }
+
+  const canManageStore = currentUser.role === 'admin' || currentUser.role === 'manager';
+
   return (
     <div className="flex flex-col lg:flex-row h-screen w-full bg-slate-100 font-sans text-slate-900 overflow-hidden">
-      {/* Sidebar Navigation */}
-      <Navbar 
-        activeTab={activeTab} 
-        setActiveTab={setActiveTab} 
-        appState={appState} 
+      <Navbar
+        activeTab={activeTab}
+        setActiveTab={setActiveTab}
+        appState={appState}
         currentUser={currentUser}
-        onOpenSettings={() => setSettingsOpen(true)}
-        onOpenCardRates={() => setCardRatesOpen(true)}
-        onOpenUserManagement={() => setUsersModalOpen(true)}
+        demoModeEnabled={demoModeEnabled}
+        onOpenSettings={canManageStore ? () => setSettingsOpen(true) : undefined}
+        onOpenCardRates={canManageStore ? () => setCardRatesOpen(true) : undefined}
+        onOpenUserManagement={currentUser.role === 'admin' ? () => setUsersModalOpen(true) : undefined}
       />
 
-      {/* Main Content Area */}
       <div className="flex-1 flex flex-col h-full min-w-0 overflow-hidden">
-        {/* Top Header */}
         <header className="h-14 bg-white border-b border-slate-200/80 flex items-center justify-between px-4 sm:px-6 flex-shrink-0 z-10 shadow-xs">
           <form onSubmit={handleQuickSearchSubmit} className="flex-1 max-w-md">
             <div className="relative">
               <input
                 type="text"
-                placeholder="Buscar por talle, color, código de barras, cliente, producto..."
+                placeholder="Buscar comprobante, cliente o producto..."
                 value={quickSearch}
                 onChange={e => setQuickSearch(e.target.value)}
                 className="w-full pl-9 pr-4 py-1.5 bg-slate-100/80 border border-slate-200 focus:bg-white focus:border-indigo-600 rounded-xl text-xs sm:text-sm transition-all focus:outline-none focus:ring-2 focus:ring-indigo-500/20 font-medium"
@@ -133,7 +183,6 @@ export default function App() {
           </form>
 
           <div className="flex items-center space-x-2 sm:space-x-3 ml-3">
-            {/* User Management Button (Admin only) */}
             {currentUser.role === 'admin' && (
               <button
                 onClick={() => setUsersModalOpen(true)}
@@ -145,15 +194,14 @@ export default function App() {
               </button>
             )}
 
-            {/* Rubro Badge */}
-            {currentUser.role === 'admin' && (
+            {canManageStore && (
               <button
                 onClick={() => setSettingsOpen(true)}
                 className="hidden sm:flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-slate-900 text-white hover:bg-slate-800 transition-all text-xs font-bold border border-slate-700 shadow-xs"
                 title="Ajustar Rubro o Tipo de Comercio"
               >
                 <Settings className="w-3.5 h-3.5 text-indigo-400" />
-                <span>{appState.storeInfo.businessType || 'Boutique & Indumentaria'}</span>
+                <span>{appState.storeInfo.businessType || 'Comercio General'}</span>
               </button>
             )}
 
@@ -162,7 +210,7 @@ export default function App() {
                 onClick={() => setActiveTab('stock')}
                 className="hidden sm:flex items-center space-x-1.5 px-2.5 py-1.5 rounded-xl bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 transition-colors text-xs font-extrabold"
               >
-                <AlertTriangle className="w-3.5 h-3.5 text-amber-600 animate-bounce" />
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
                 <span>{lowStockCount} Bajo Stock</span>
               </button>
             )}
@@ -181,17 +229,20 @@ export default function App() {
               className="px-3.5 py-1.5 bg-gradient-to-r from-indigo-600 to-indigo-700 hover:from-indigo-500 hover:to-indigo-600 text-white rounded-xl text-xs sm:text-sm font-bold shadow-md shadow-indigo-500/20 transition-all flex items-center space-x-1.5"
             >
               <Plus className="w-4 h-4" />
-              <span>+ Nueva Venta</span>
+              <span>Nueva Venta</span>
             </button>
 
-            {/* Active User Badge & Logout */}
             <div className="flex items-center space-x-2 pl-2 border-l border-slate-200 text-xs">
               <div className="hidden sm:flex flex-col text-right">
                 <span className="font-black text-slate-800 block text-[11px] leading-tight truncate max-w-[120px]">
                   {currentUser.name}
                 </span>
                 <span className="text-[10px] text-indigo-600 block font-bold capitalize">
-                  {currentUser.role === 'admin' ? 'Administrador' : 'Cajero / Vendedor'}
+                  {currentUser.role === 'admin'
+                    ? 'Administrador'
+                    : currentUser.role === 'manager'
+                    ? 'Encargado'
+                    : 'Cajero / Vendedor'}
                 </span>
               </div>
               <button
@@ -206,92 +257,95 @@ export default function App() {
           </div>
         </header>
 
-        {/* Dashboard / View Content Canvas */}
+        {!isRealtimeConnected && (
+          <div className="bg-amber-50 border-b border-amber-200 px-4 py-1.5 text-[11px] text-amber-800 font-semibold flex items-center space-x-2">
+            <WifiOff className="w-3.5 h-3.5 text-amber-600" />
+            <span>Reconectando sincronización en tiempo real con el servidor...</span>
+          </div>
+        )}
+
         <main className="flex-1 p-4 sm:p-5 lg:p-6 overflow-y-auto">
-          {activeTab === 'dashboard' && (
-            <DashboardView appState={appState} setActiveTab={setActiveTab} />
-          )}
-
-          {activeTab === 'pos' && (
-            <POSView appState={appState} onOpenCardRates={() => setCardRatesOpen(true)} />
-          )}
-
-          {activeTab === 'stock' && (
-            <StockView appState={appState} />
-          )}
-
-          {activeTab === 'suppliers' && (
-            <SuppliersView appState={appState} />
-          )}
-
-          {activeTab === 'customers' && (
-            <CurrentAccountsView appState={appState} setActiveTab={setActiveTab} />
-          )}
-
-          {activeTab === 'withdrawals' && (
-            <WithdrawalsView appState={appState} />
-          )}
-
-          {activeTab === 'cheques' && (
-            <ChequesView appState={appState} />
-          )}
-
-          {activeTab === 'cash' && (
-            <CashRegisterView appState={appState} />
-          )}
-
-          {activeTab === 'search' && (
-            <AdvancedSearchFilterView appState={appState} />
-          )}
-
-          {activeTab === 'reports' && (
-            <ReportsView appState={appState} />
-          )}
-
-          {activeTab === 'guide' && (
-            <UserGuideView appState={appState} setActiveTab={setActiveTab} />
-          )}
+          <ErrorBoundary>
+            <Suspense fallback={<ViewFallback />}>
+              {activeTab === 'dashboard' && <DashboardView appState={appState} setActiveTab={setActiveTab} />}
+              {activeTab === 'pos' && (
+                <POSView
+                  appState={appState}
+                  onOpenCardRates={canManageStore ? () => setCardRatesOpen(true) : undefined}
+                />
+              )}
+              {activeTab === 'stock' && <StockView appState={appState} currentUser={currentUser} />}
+              {activeTab === 'suppliers' && <SuppliersView appState={appState} currentUser={currentUser} />}
+              {activeTab === 'customers' && (
+                <CurrentAccountsView appState={appState} currentUser={currentUser} setActiveTab={setActiveTab} />
+              )}
+              {activeTab === 'withdrawals' && <WithdrawalsView appState={appState} currentUser={currentUser} />}
+              {activeTab === 'cheques' && <ChequesView appState={appState} currentUser={currentUser} />}
+              {activeTab === 'cash' && <CashRegisterView appState={appState} />}
+              {activeTab === 'search' && (
+                <AdvancedSearchFilterView
+                  appState={appState}
+                  currentUser={currentUser}
+                  initialQuery={quickSearch}
+                />
+              )}
+              {activeTab === 'reports' && <ReportsView appState={appState} />}
+              {activeTab === 'guide' && <UserGuideView appState={appState} setActiveTab={setActiveTab} />}
+            </Suspense>
+          </ErrorBoundary>
         </main>
 
-        {/* Footer Status Bar */}
         <footer className="h-8 bg-slate-900 text-slate-400 px-4 sm:px-6 flex items-center justify-between text-[10px] flex-shrink-0 border-t border-slate-800 select-none">
           <div className="flex items-center space-x-4 sm:space-x-6">
-            <span className="font-mono">DB: v2.4.1 (Multi-User Active)</span>
+            <span className="font-mono">Comercio: {appState.storeInfo.name}</span>
             <span className="flex items-center">
-              <div className="w-2 h-2 rounded-full bg-emerald-500 mr-1.5 animate-pulse" />
-              <span className="text-slate-300 font-semibold">Sesión: {currentUser.username} ({currentUser.role})</span>
+              <div
+                className={`w-2 h-2 rounded-full mr-1.5 ${
+                  isRealtimeConnected ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'
+                }`}
+              />
+              <span className="text-slate-300 font-semibold">
+                Sesión: {currentUser.username} ({currentUser.role})
+              </span>
             </span>
-            <span className="hidden md:inline">Terminal ID: PX-99</span>
           </div>
           <div className="flex items-center space-x-4">
-            <span className="hidden sm:inline text-indigo-300 font-mono font-bold">MULTI_USER_AUTH: ACTIVE</span>
-            <span className="text-slate-400 uppercase font-mono">{new Date().toLocaleDateString('es-AR')}</span>
+            <span className="hidden sm:inline text-emerald-300 font-mono font-bold">
+              MULTI_TENANT_ISOLATED: ACTIVE
+            </span>
+            <span className="text-slate-400 uppercase font-mono">
+              {new Date().toLocaleDateString('es-AR')}
+            </span>
           </div>
         </footer>
       </div>
 
-      {/* Store Settings Modal */}
-      <StoreSettingsModal
-        isOpen={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        storeInfo={appState.storeInfo}
-      />
+      <Suspense fallback={null}>
+        {canManageStore && settingsOpen && (
+          <StoreSettingsModal
+            isOpen={settingsOpen}
+            onClose={() => setSettingsOpen(false)}
+            storeInfo={appState.storeInfo}
+          />
+        )}
 
-      {/* Card Interest & Surcharges Modal */}
-      <CardRatesModal
-        isOpen={cardRatesOpen}
-        onClose={() => setCardRatesOpen(false)}
-        storeInfo={appState.storeInfo}
-      />
+        {canManageStore && cardRatesOpen && (
+          <CardRatesModal
+            isOpen={cardRatesOpen}
+            onClose={() => setCardRatesOpen(false)}
+            storeInfo={appState.storeInfo}
+          />
+        )}
 
-      {/* User Management & Password Reset Modal */}
-      <UserManagementModal
-        isOpen={usersModalOpen}
-        onClose={() => setUsersModalOpen(false)}
-        appState={appState}
-        currentUser={currentUser}
-      />
+        {currentUser.role === 'admin' && usersModalOpen && (
+          <UserManagementModal
+            isOpen={usersModalOpen}
+            onClose={() => setUsersModalOpen(false)}
+            appState={appState}
+            currentUser={currentUser}
+          />
+        )}
+      </Suspense>
     </div>
   );
 }
-
